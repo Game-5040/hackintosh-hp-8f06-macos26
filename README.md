@@ -1224,7 +1224,92 @@ HiDPI 数量: 9
 
 ---
 
-# 十九、后续计划
+# 十九、触控板：为什么只能轮询
+
+## 症状
+
+USB 鼠标指针平滑，内置触控板一格一格地跳。
+
+## 这台机器的硬件路径
+
+DSDT 里触摸板是：
+
+```asl
+Name (_HID, "SYNA3533")
+Name (_CID, "PNP0C50")
+I2cSerialBusV2 (0x002C, ..., 0x00061A80, ..., "\_SB.I2CA")
+GpioInt (Level, ActiveLow, ExclusiveAndWake, PullNone, 0x0000, "\_SB.GPIO", 0x00, ...) { 0x0008 }
+```
+
+`\_SB.GPIO` 是 `AMDI0030`（AMD GPIO），`_CRS` = `Interrupt (Level, ActiveLow, Shared) { 7 }`，即中断号 7、引脚 8。
+
+`VoodooGPIO` 里其实**有** AMD 支持（`VoodooGPIOAMD.cpp`，提交 `e0ca3d2e` "Add AMD support"，2023-06），本机 `ioreg -rc VoodooGPIOAMD` 也确实加载并 `IONameMatched = AMDI0030`。所以问题不是"没支持"，而是"支持跑不通"。
+
+目前 `boot-args` 里带 `-vi2c-force-polling`：轮询节奏由 `VoodooI2CHIDDevice.hpp` 的 `INTERRUPT_SIMULATOR_TIMEOUT 5 / _BUSY 2 / _IDLE 50` 加 `IOSleep(1)` 决定，400 kHz 下 62 字节报文约 1.44 ms，一轮约 **4.4 ms ≈ 230 Hz**（USB 鼠标 1000 Hz）。这就是"一格一格"的来源。
+
+## 只读探针测到的硬件事实
+
+写了一个只读、零寄存器写、只把读数发布到 IORegistry 的探针 kext（`IOLog` 不进 unified log，`dmesg` 也不稳，IORegistry 才是可靠的观测点）：
+
+```
+masterReg = 0xFF00A000    # bit29 = EOI，恒为 1（从不欠 EOI）
+pin8Reg   = 0x08152B00    # LevelTrig=1 ActiveLow=1 ENABLE=1 MASK=0
+status1   = 0x1F000000    # pin8 在组 2（8/4=2）
+```
+
+配合计数器实测（触摸 5 秒前后）：
+
+| 指标 | 值 | 含义 |
+|---|---|---|
+| `touchRise` | 1 → 115 | 硬件报告了 115 次触摸 |
+| `irqRise` | 1 → 115 | 中断状态位同步升起，**一一对应** |
+| `irqStuckMax` | 10 个采样（100 ms） | 没有长期挂住 |
+| `masterEOI` | 恒 1 | 从不欠 EOI |
+
+结论：**硬件侧正常**，"中断没产生"和"EOI 丢失"两个假设同时被否掉。
+
+## 试过且失败的路径
+
+| # | 改动 | 结果 |
+|---|---|---|
+| 1 | PR #22（补 EOI） | 卡死 |
+| 2 | `IOSleep(1)`→0、BUSY/IDLE 减半 | 更卡（总线占用 33%→60%+） |
+| 3 | ACPI 把 SCL 提到 1 MHz | 无改善；与 #2 同开仍卡 |
+| 4 | 换 `VoodooRMI 1.4.3`（RMI4） | 仍 `"Interrupt mode" = "Polling"` |
+| 5 | 按 Linux 语义重写 `InterruptOccurred`（含重入守卫、跳过 handler 内的 provider `disableInterrupt`） | 仍卡死 |
+
+源码里确实有两处与 Linux 不一致（都改了、都不够）：
+
+```cpp
+// 移植版（错）：irq 恒为 0，等于每个正常中断都被当成 spurious，
+// 而且清的是 ENABLE（直接关中断源），不是 MASK
+if (irq == 0) regval &= ~BIT(INTERRUPT_ENABLE_OFF);
+
+// Linux（对）：只有该 pin 没登记 IRQ 时才屏蔽，清的是 MASK
+if (!gpiochip_line_is_irq(gc, irqnr + i)) regval &= ~BIT(INTERRUPT_MASK_OFF);
+```
+
+以及 `VoodooI2C` 的 `handleInterrupt()` 进门就 `nub->disableInterrupt(0)` → 一路调到 `provider->disableInterrupt(0)`，即**在自己的中断处理里关自己的中断源**。
+
+## 一个容易带偏的观察
+
+失败时开屏日志最后一行是：
+
+```
+NVRM-xnu: bar1: placing BAR1 8192 MB 0xfc0000000, BAR3 32 MB ..., root port window ...
+```
+
+看着像死在显卡 BAR 重排——但**正常启动时最后也是这几行**（显卡接管屏幕后就不再往屏幕打日志）。所以：**开屏日志的最后一行只是"不再输出"的位置，不是"不再运行"的位置**；判断卡点要靠行为对照（能否进桌面、Caps Lock、指示灯），不能只看日志截断。
+
+## 现状
+
+- 保持 `-vi2c-force-polling`：230 Hz 轮询，能用，不跟手。
+- 要真正解决，需要**同时重编 `VoodooI2C`**：中断回调只记事件、把 I2C 传输交给独立线程并加 1 秒超时，连续超时自动退回轮询。工作量约半天到一天，每次验证都要冒一次卡死风险。
+- 最省事的替代：**Magic Trackpad 2**（蓝牙 HID，原生手势与压感；本机蓝牙栈能认标准 HID，DualSense 手柄是活证据）。
+
+---
+
+# 二十、后续计划
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
 - [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
@@ -1233,6 +1318,7 @@ HiDPI 数量: 9
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
 - [ ] AirDrop / AWDL：驱动无 `awdl0`；移植 Owly 的可行性、工作量与验证方法见 [docs/airdrop-feasibility.md](docs/airdrop-feasibility.md)
+- [ ] 触控板跟手：AMD GPIO 中断模式跑不通（三次改动均卡死在启动末尾），目前靠 230 Hz 轮询；解法需重编 `VoodooI2C` 把 I2C 传输挪出中断上下文（见第十九节）
 
 ---
 
