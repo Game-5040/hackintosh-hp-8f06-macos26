@@ -3,7 +3,7 @@
 > 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
 > 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.1** + **WTLWireless 0.15.0**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
-> 已知缺口：睡眠（无 S3）、AirDrop（无 AWDL）、关机断电（待查）、部分图标残影（3.1 仍有）、iPhone 5 GHz 热点。
+> 已知缺口：睡眠（无 S3）、AirDrop（无 AWDL）、部分图标残影（3.1 仍有）、iPhone 5 GHz 热点。
 
 ## 机器
 
@@ -36,7 +36,7 @@
 | 内置麦克风 | ✅ | **自研**：`ACPCapture.kext`（ACP6x PDM DMA）+ `ACPMicPlugin.driver`（HAL 输入，含高通/AGC/门限） |
 | Siri / 听写 | ✅ | HAL 插件暴露 `'imic'` 数据源控件（Siri 只认这个，见第十节） |
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
-| 关机断电 | ⚠️ | 关机变重启；已排除 WOL/USB 唤醒/PMEE/RTC，定位到**拔掉 USB 设备即可正常关机** |
+| 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
 | AirDrop / 连续互通 | ❌ | 驱动无 `awdl0`（AWDL 未实现）；可行性分析见 [docs/airdrop-feasibility.md](docs/airdrop-feasibility.md) |
 
@@ -1309,11 +1309,122 @@ NVRM-xnu: bar1: placing BAR1 8192 MB 0xfc0000000, BAR3 32 MB ..., root port wind
 
 ---
 
-# 二十、后续计划
+# 二十、关机变重启：一个 kext 钩子，和三个被证伪的方向
+
+## 症状
+
+插着任意 USB 设备（鼠标、U 盘都算）关机：**先正常断电，1–2 秒后又自己上电**。拔掉 USB 设备再关机就一切正常。同一台机器上 Windows 关机不会这样。
+
+这一条卡了很久，因为几乎每个"看起来该有效"的方向都试过了，全都没用。
+
+## 三个被证伪的方向
+
+### 一、ACPI 补丁：macOS 关机时根本不调 `_PTS`
+
+按 Dortania 的 [Fixing Shutdown/Restart](https://dortania.github.io/OpenCore-Post-Install/usb/misc/shutdown.html) 和 OC-little 的做法，思路是把 `_PTS` 改名成 `ZPTS`，用 SSDT 接管 `_PTS(5)`，在 S5 时清 `XHC.PMEE`、写 `PMCSR = D3hot`、清 `PME_Status`、清 GPE0 使能位。
+
+这台机器（DSDT 里 `XHC0/XHC1` 在 `GP17` 下、`XHC2` 在 `GP19` 下，`_PRW` 是 `GPRW (0x19, 0x03)` / `GPRW (0x1A, 0x03)`）我写了五版 SSDT，从"清 PMEE + D3hot"一路加到"清 PME_Status + 清 GPE0 的 bit 25/26 使能 + 改桥的 `_PRW` 唤醒等级"。**全部零效果。**
+
+最后用一个"可见探针"定案：在 SSDT 的 `_PTS(5)` 分支开头塞 4 个 `Sleep (2000)`（纯延时，不改寄存器）。如果 `_PTS` 被调用，关机会明显多等 8 秒。
+
+结果：**关机时长一点没变**。
+
+结论：这台机器上 macOS 关机时**不调用 `_PTS`**，所以此前十几轮 ACPI 改动全是死代码。这也是 Windows 不受影响的原因——Windows 的 USBXHCI 驱动自己在关机前就停了控制器，不依赖固件帮它收尾。
+
+顺带记两个取证坑：
+
+- `Misc → Debug → SysReport = True` 在这台上不产出 `SysReport/` 目录，ACPI 表只能从 Ubuntu 的 `/sys/firmware/acpi/tables/` 拷；
+- FADT 解析要按 ACPI 6.x 的偏移来（`GPE0_BLK` 在 0x80 处），偏移错 4 字节会得出完全错误的 GPE 结论。本机实测：`PM1a_CNT_BLK 0x804`、`GPE0_BLK 0x820` 长度 8 字节、`LOW_POWER_S0_IDLE_CAPABLE = 1`（再次确认没有 S3）。
+
+### 二、USB 映射：关掉 `UTBMap` 一样重启
+
+AMD 社区常见说法是"关机变重启多半是 USB 映射不对"（Edhawk 在 AMD OS X 论坛的标准回答）。把 `UTBMap.kext` 停用后仍然重启，`SSDT-USB-Reset` / `SSDT-USBX` 一起停也一样。**不是映射问题。**
+
+### 三、BIOS：没有 USB Wake 相关项
+
+OMEN 的 BIOS 里找不到任何 "USB wake / Wake on USB / ERP" 之类的开关。也确认了：关机后再插 USB 不会自己开机，只有"关机时已经插着"才会——所以不是 EC/VBUS 这一侧。
+
+## 正确做法：一个挂进电源管理树的 kext
+
+思路反过来：既然 ACPI 侧没人调，那就让内核在关机流程里叫我们，然后直接把 xHCI 的 PME 关掉。
+
+`tools/s5usb/kext/` 里的 `S5UsbKill.kext` 只做三件事（mode 1）：
+
+1. 清 `PMCSR` 的 `PME_En`；
+2. 往 `PME_Status` 写 1（RW1C，清掉挂起的状态位）；
+3. `PMCSR` 置 D3hot。
+
+mode 2 更激进（`USBCMD.RS = 0` 停控制器、端口 `PLS = Disabled`、清 `PP` 断端口电），**实测不需要**，mode 1 就够，而且不会让关机变慢或卡住。
+
+### 三个绕不过去的坑
+
+**坑 1：`IOMatchCategory` —— 不写它，要么匹配不到，要么把别人的驱动顶掉**
+
+`IOPCIDevice` 上的驱动是按"匹配类别"裁决归属的：
+
+- 写了 `IONameMatch` 但**不写** `IOMatchCategory` → 设备已被 `AppleUSBXHCI` 占了默认类别，我们被判重复匹配，直接拒掉。表现是 kext 加载了、`IOKitDiagnostics` 里能看到类名，但**实例数是 0**；
+- 反过来，"盯住所有 `IOPCIDevice` 再在 `start()` 里筛"（高 `IOProbeScore`、无匹配键）→ 把 xHCI 的默认类别抢走，`AppleUSBXHCI` 起不来，**键盘鼠标全灭**，只能回滚。
+
+正确写法是并列挂载：
+
+```xml
+<key>IONameMatch</key>
+<array><string>pci1022,15b6</string><string>pci1022,15b7</string><string>pci1022,15b8</string></array>
+<key>IOMatchCategory</key><string>org.shang.driver.S5UsbKill</string>
+<key>IOProbeScore</key><integer>2000</integer>
+```
+
+同仓库的 `ACPCapture.kext` 一开始就写了 `IOMatchCategory`，所以它从来没出过这个毛病——这个对照很有用。
+
+**坑 2：`systemWillShutdown` 只发给电源管理树里的服务**
+
+这个 kext 最初是个裸 `IOService`（`IOPCIDevice` 的子服务）。它加载正常、三个实例都挂上了 xHCI，但关机时 `systemWillShutdown` **一次都没被调用**。`registerSleepWakeInterest()` 也不行——它只覆盖睡眠/唤醒，关机路径不走它。
+
+真正生效的是把服务挂进 PM 树：
+
+```cpp
+static IOPMPowerState pmStates[2] = {
+    { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+    { kIOPMPowerStateVersion1, kIOPMPowerStateVersion1, kIOPMDeviceUsable,
+      kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0 }
+};
+PMinit();
+provider->joinPMtree(this);
+registerPowerDriver(this, pmStates, 2);
+```
+
+加上这三行之后，`systemWillShutdown(kIOMessageSystemWillPowerOff)` 立刻就被调用了，关机不再自启。
+
+**坑 3：IOLog 进不了 unified log，NVRAM 面包屑也不落盘**
+
+验证"钩子到底有没有跑"比写钩子更难：
+
+- kext 里的 `IOLog` 在这台机器上**完全不出现在 `log show`** 里（`log show --predicate 'process == "kernel"'` 只有 `IOPCIFamily` 自己的行）；
+- 关机末期往 `IODTNVRAM` 写变量，重启后 `nvram -p` 也查不到（那时 NVRAM 基本已经封存）。
+
+最后能用的办法是**制造一个用户能感知的副作用**：在钩子里 `IOSleep(delayMs)`，把延时做成 `Info.plist` 里的 `debugDelay`（调试时 15000，定稿设 0）。关机明显变慢 = 钩子被调用——这个判据骗不了人。
+
+一个有用的副作用观察：定稿版里 `debugDelay = 0`、关机也不再变慢，但**确实修好了**，因为它走的是 PM 树路径（没有延时），而不是带延时的 `registerSleepWakeInterest` 路径。这两者的差别正好反过来印证了哪条路才通。
+
+## 验证
+
+```bash
+ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都该在
+```
+
+然后带着 USB 设备关机两三次、再重启一次：关机应彻底断电停住，重启应正常重启。
+
+## 文件
+
+- `tools/s5usb/kext/`：`S5UsbKill.cpp`、`kmod_info.cpp`、`Info.plist`、`build.sh`、`install.sh`（`install [1|2]` / `mode` / `uninstall` / `status`）、`check-ran.sh`、`diag.sh`
+- `tools/s5usb/cleanup.sh`：撤销全部 ACPI 实验痕迹（`SSDT-S5USB`/`SSDT-S5T` + 四条 `_PTS`/`_PRW` 补丁）
+- `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
+
+# 二十一、后续计划
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
 - [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
-- [ ] 关机断电：已定位到"外接 USB 设备在 S5 保持唤醒"，尚未找到软件层解法
+- [x] 关机断电：`S5UsbKill.kext`（PM 树 + `systemWillShutdown` + 清 PME/D3hot），见第二十节
 - [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）

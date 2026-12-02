@@ -67,7 +67,7 @@ power_on() {
 do_join() {
   local ssid="$1" pw="${2:-}"
   power_on
-  echo "正在加入「$ssid」…"
+  echo "正在加入「${ssid}」…"
   if [ -n "$pw" ]; then
     JOIN_OUT=$(networksetup -setairportnetwork "$IFACE" "$ssid" "$pw" 2>&1)
   else
