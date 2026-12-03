@@ -897,6 +897,8 @@ OC: Watchdog status is 0
 | 蓝牙连一会儿自己关闭又打开 | 固件加载器 0.2.2 的重置循环 bug（bluetoothd 反复 SIGBUS 崩溃） | 升到 **0.2.4+**（0.2.3 修自动关闭、0.2.4 修重置循环；0.15.0 起并进 `WTLWireless.Bt`） |
 | iPhone 个人热点在 Wi-Fi 菜单里点了没反应 / 报找不到网络 | 菜单那条是**连续互通热点**（Instant Hotspot），走 AWDL；而且 iPhone 的 **5 GHz** 热点驱动看不见（缓存里有、标可加入，airportd 仍报 `Could not find network`） | iPhone 打开「最大化兼容性」降到 2.4 GHz，再用「其他…」或 `networksetup -setairportnetwork en1 "iPhone 12 mini" "密码"`；脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh) |
 | Wi-Fi 扫描很慢 / 部分网络看不到 | `setCOUNTRY_CODE` 被驱动"只记录不执行"，区域码停在 `XZ`，DFS 频道只能被动扫描 | 路由器 5GHz 固定到 36–48 或 149–161（避开 52–144） |
+| 硬断电后 `diskutil mount disk0s1` 报 `failed to mount`，但 `fsck_msdos` 说文件系统正常 | 多次硬断电留下 FAT 脏标记 | `sudo diskutil repairVolume disk0s1` 再挂载；文件系统本身没坏 |
+| 自己编的 kext 注入 `Success`、`probe`/`start` 都过了，设备却始终不出现 | 手工链接（CLT + MacKernelSDK + 手写 `_kmod_info`）出的二进制在 `IOHIDDevice` 这层行为不稳定，同一份二进制两次开机结果不同 | 装完整 Xcode 用 `xcodebuild` 出二进制；没有 Xcode 时不要在这条路上继续猜 |
 | 升级系统后 Wi-Fi 没菜单、蓝牙反复崩 | 前端 ABI 白名单没匹配当前构建；`LegionBtFix` 版本也没跟上 | 换 `WTLWireless` 0.15.0（三条 kext，主体在插件前）+ `LegionBtFix` 0.3.0 |
 | 「显示器」里除了默认尺寸都很模糊 | 那些是 1× 缩放；HiDPI 需要整倍 2× 光栅 | 选不带宽「（低分辨率）」的条目，或装 BetterDisplay |
 | 加了 `nvfbhidpi=1` 但没效果 | OpenCore 只写不存在的键，boot-args 被旧值占着 | 把 `boot-args` 加进 `NVRAM → Delete`，或用 `sudo nvram boot-args=...` |
@@ -1301,6 +1303,22 @@ NVRM-xnu: bar1: placing BAR1 8192 MB 0xfc0000000, BAR3 32 MB ..., root port wind
 
 看着像死在显卡 BAR 重排——但**正常启动时最后也是这几行**（显卡接管屏幕后就不再往屏幕打日志）。所以：**开屏日志的最后一行只是"不再输出"的位置，不是"不再运行"的位置**；判断卡点要靠行为对照（能否进桌面、Caps Lock、指示灯），不能只看日志截断。
 
+## 重编 `VoodooI2CHID` 的尝试（失败）
+
+思路不是修 GPIO，而是绕开它：既然轮询太慢，就把轮询做聪明一点——**两段式轮询**，先只读 2 字节长度前缀（400 kHz 下约 0.05 ms），非零才读 62 字节整包，1 ms 一拍，理论上延迟从 4.4 ms 降到 1–1.5 ms。
+
+代码写完了，但**一次都没跑到过**，因为二进制加载这一层就没过：
+
+| 版本 | 结果 |
+|---|---|
+| 只加两段式轮询 | `VoodooI2CDeviceNub` 在，`VoodooI2CHIDDevice` 实例 0，nub `busy 17,865 ms`（正常约 500 ms） |
+| 加 `probe()` 失败点标记 | `HIDProbeOK = yes`（描述符地址与描述符本身都读到了），实例仍 0 |
+| 加 `start()` 阶段标记 | 同一份二进制两次开机，一次 `HIDProbeOK = yes`、一次 `HIDProbeFail = getHIDDescriptor failed` → 时序竞争 |
+| 描述符读加重试 | `HIDStartStage = fully started`，但 `HIDStartFail = IOHIDDevice::start returned false` |
+| 报告描述符读也加重试 | **卡进度条，进不去系统** |
+
+结论：`probe` 和 `start` 都过了、苹果的 `IOHIDDevice` 却拒绝，差异在 `-lcc_kext` / `kextsymboltool` 那套苹果私有链接流程。本机只有 Command Line Tools（`xcrun --find kextsymboltool` 不存在、SDK 里没有 `libcc_kext.a`），手工凑出来的二进制在 `IOHIDDevice` 这一层就是不稳。要做这件事的前提是先装完整 Xcode，用 `xcodebuild` 出二进制，再拿同样的探针标记做对照。
+
 ## 现状
 
 - 保持 `-vi2c-force-polling`：230 Hz 轮询，能用，不跟手。
@@ -1420,6 +1438,8 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - `tools/s5usb/cleanup.sh`：撤销全部 ACPI 实验痕迹（`SSDT-S5USB`/`SSDT-S5T` + 四条 `_PTS`/`_PRW` 补丁）
 - `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
 
+这个补丁的 config 条目**会被整份 `config.plist` 覆盖**（换 RELEASE 版 OpenCore、回滚 EFI 备份都会）：kext 目录和 `Kernel → Add` 条目一起消失，现象是关机又开始自动上电。恢复只需重跑一次 `tools/s5usb/kext/install.sh`；判断它这次有没有跑过，看关机后重启的 `ioreg` 里 `s5usbkill-ran`（关机那一刻写进去的）。
+
 # 二十一、后续计划
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
@@ -1429,7 +1449,7 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
 - [ ] AirDrop / AWDL：驱动无 `awdl0`；移植 Owly 的可行性、工作量与验证方法见 [docs/airdrop-feasibility.md](docs/airdrop-feasibility.md)
-- [ ] 触控板跟手：AMD GPIO 中断模式跑不通（三次改动均卡死在启动末尾），目前靠 230 Hz 轮询；解法需重编 `VoodooI2C` 把 I2C 传输挪出中断上下文（见第十九节）
+- [ ] 触控板跟手：AMD GPIO 中断模式跑不通（多次改动均卡死在启动末尾），目前靠 230 Hz 轮询；两段式轮询的代码已写好但手工链接的二进制过不了 `IOHIDDevice`，需要先装完整 Xcode（见第十九节「重编 `VoodooI2CHID` 的尝试」）
 
 ---
 
