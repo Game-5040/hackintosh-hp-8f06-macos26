@@ -1437,8 +1437,7 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - `tools/s5usb/kext/`：`S5UsbKill.cpp`、`kmod_info.cpp`、`Info.plist`、`build.sh`、`install.sh`（`install [1|2]` / `mode` / `uninstall` / `status`）、`check-ran.sh`、`diag.sh`
 - `tools/s5usb/cleanup.sh`：撤销全部 ACPI 实验痕迹（`SSDT-S5USB`/`SSDT-S5T` + 四条 `_PTS`/`_PRW` 补丁）
 - `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
-
-这个补丁的 config 条目**会被整份 `config.plist` 覆盖**（换 RELEASE 版 OpenCore、回滚 EFI 备份都会）：kext 目录和 `Kernel → Add` 条目一起消失，现象是关机又开始自动上电。恢复只需重跑一次 `tools/s5usb/kext/install.sh`；判断它这次有没有跑过，看关机后重启的 `ioreg` 里 `s5usbkill-ran`（关机那一刻写进去的）。
+- 补丁代码单独成库：[s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 
 # 二十一、后续计划
 
