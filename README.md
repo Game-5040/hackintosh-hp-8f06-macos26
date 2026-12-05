@@ -24,6 +24,7 @@
 | 功能 | 状态 | 方案 |
 |---|---|---|
 | 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.1** |
+| GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见第二节） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon 记住亮度（PR #312 在本机未生效） |
 | HiDPI 缩放 | ⚠️ | `nvfbhidpi=1` + 驱动的「看起来像」尺寸；非整倍 HiDPI 未暴露，只能整倍 2×（1280×800） |
 | Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.0**（核心 + 原生前端 + 蓝牙固件三合一） |
@@ -232,6 +233,58 @@ cd /Users/Shared/nullmoth/pkgroot && ./install.sh
 | **3.1** | 当前使用中（26.7.3） |
 
 版本之间不是只改 bug：2.7 把音频接管了，2.8 换的是内核模块本体，2.9 动的是关机路径 —— 升级前先看 release notes 再决定。
+
+## GPU 温度：自研 `GPUTemp.kext`
+
+驱动的 `NVAccel` 里有一个温度定时器，每 250 ms 读一次 TSENS，逻辑写死在反汇编里：
+
+```
+0001413b  movl 0x20460(%rax), %r14d     ; 固定偏移 0x20460
+00014145  shrl $0x8, %r15d
+00014150  andl $0x1ff, %r15d            ; 合法范围 1..125 °C
+```
+
+本机（GB206）这个偏移返回 `0xbadf1100`，于是日志只有一行就结束：
+
+```
+NVAccel: temperature: TSENS raw=0xbadf1100 outside 1..125 C -- not publishing
+```
+
+所以 `ioreg -rc NVAccel` 的 `PerformanceStatistics` 里永远没有 `Temperature(C)`。1401 也不读温度（`Resources/app.js` 里 `PerformanceStatistics`/`temperature` 都是 0 次命中），`Stats` 的 SMC 键白名单里也没有我们要的键 —— 想看温度只能自己读。
+
+Blackwell 的温度不在 `0x20460`，而在 THERM 块 `0xAD0A90..0xAD0AA4` 六个 DWORD 里，每个是 Q8.8（低 16 位 = °C × 256，有效时高 16 位带 `0x4000` 标志）：
+
+| 偏移 | 含义 |
+|---|---|
+| `+0x00` / `+0x04` / `+0x08` / `+0x0C` | 四个 die 传感器 |
+| `+0x10` | 六个里的最大值（hotspot） |
+| `+0x14` | edge（核心边缘） |
+
+`GPUTemp.kext`（1.0.0，只读，不碰 `NVAccel`）就是读这六个字，然后发布两套：
+
+- IORegistry：`TempS1..S6`、`TempMax`、`HeaderMask`/`RangeMask`/`ValidMask`
+- SMC（`sp78`）：**`TG0D`**（edge）、**`TG0P`**（hotspot），任何认这两个键的工具都能显示
+
+实测（macOS 26.7.3，`HeaderMask = 0x3F` 六个全有效）：
+
+| 状态 | `TG0D` edge | `TG0P` hotspot |
+|---|---|---|
+| 空载 | 57.12 °C | 59.25 °C |
+| 20 秒 Metal 压测 | 71.62 °C | 76.90 °C |
+| 停止负载 8 秒 | 62.84 °C | 65.00 °C |
+
+安装与验证：
+
+```bash
+kmutil showloaded | grep GPUTemp                 # org.shang.driver.GPUTemp (1.0.0)
+ioreg -rc GPUTemp -w0 | grep -E "TempS|HeaderMask"
+smcread TG0D TG0P                                # sp78 raw=391e => 57.12 °C
+bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单栏 app
+```
+
+驱动与源码：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)（MIT，含 `install.sh`、`GPUTempBar` 菜单栏程序与 `smcread`；[v1.0.0](https://github.com/Game-5040/gputemp-macos/releases/tag/v1.0.0) 有编译好的 zip，不需要 Xcode）。
+
+一个顺带的结论：把驱动的偏移从 `0x20460` 换成 `0xAD0A90`，它原有的 `(raw >> 8) & 0x1FF` 正好能解出 `0x39 = 57 °C` —— 也就是说上游只需要按芯片选偏移，不需要改算法。
 
 ---
 
@@ -926,6 +979,8 @@ OC: Watchdog status is 0
 | [acidanthera/BrcmPatchRAM](https://github.com/acidanthera/BrcmPatchRAM) | BlueToolFixup |
 | [NevetScar/acp6x-omen-dkms](https://github.com/NevetScar/acp6x-omen-dkms) | 同款机器的 Linux ACP6x 麦克风补丁（macOS 用不了，但寄存器序列与 DMI 绕过是蓝本） |
 | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) | **本机内置麦克风的 macOS 驱动**（kext + HAL 插件，本文第十节的代码） |
+| [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) | **本机 GPU 温度的 macOS 驱动**（读 Blackwell THERM，发布 `TG0D`/`TG0P`，本文第二节的代码） |
+| [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) | **关机断电修复 kext**（PM 树 + `systemWillShutdown`，本文第二十节的代码） |
 | [shubhambanekar/LatSOFAudio](https://github.com/shubhambanekar/LatSOFAudio) | Intel SOF 版 HAL 插件；`ARCHITECTURE.md` 里「Siri's microphone gate」一节解释了 `'imic'` 门槛 |
 | [DexterSLamb/CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) | 同上（Comet Lake 版），kext 用 `IODMACommand` + 用户态 `IOConnectMapMemory64` 的写法可抄 |
 
@@ -1084,7 +1139,7 @@ done
 | 问题 | 跟踪 |
 |---|---|
 | 应用图标渲染异常 | `nullmoth/nvidia-macos-driver` issue #89（`icons-test1` 测试插件未进正式版；3.1 仍复现） |
-| GPU 温度读不到 | 驱动读 TSENS `0x20460`，本机 Blackwell 返回 `0xbadf1100` 哨兵值，被驱动拒绝发布；报告草稿在 `GPU温度报告.md` |
+| GPU 温度不进 `PerformanceStatistics` | 驱动硬编码 TSENS `0x20460`（Blackwell 上返回 `0xbadf1100` 哨兵），要改 `NVAccel` 本身；本机已用自研 kext 绕过，见第二节「GPU 温度」 |
 | Wi-Fi 区域码停在 `XZ`，DFS 扫描慢 | 驱动 `setCOUNTRY_CODE` 只记录不执行，无 boot-arg 可设 |
 | WPA3-SAE / 企业级 802.1X / AWDL | 驱动功能缺口 |
 
@@ -1443,6 +1498,8 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
 - [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
+- [x] GPU 温度：自研 `GPUTemp.kext` 读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 `TG0D`/`TG0P`（见第二节）
+- [ ] GPU 温度进驱动自己的 `PerformanceStatistics`：上游 `NVAccel` 硬编码 `0x20460`，要改驱动本体（偏移换成 `0xAD0A90` 即可解出，但改的是别人的代码）
 - [x] 关机断电：`S5UsbKill.kext`（PM 树 + `systemWillShutdown` + 清 PME/D3hot），见第二十节
 - [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
