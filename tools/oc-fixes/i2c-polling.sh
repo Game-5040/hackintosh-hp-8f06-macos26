@@ -38,6 +38,9 @@ show() {
 
 write_args() {  # $1 = new boot-args
   local new="$1" ts bak ocv out
+  # refuse empty：new 为空说明上游解析失败（例如 grep 把 -vi2c... 当成选项），
+  # 绝不能把 boot-args 清空写进 config，否则下次开机会丢 amfi/revpatch 等关键参数。
+  [ -n "${new}" ] || die "新 boot-args 为空，拒绝写入（检查 ARG 解析）"
   ts="$(date +%Y%m%d-%H%M%S)"
   bak="${CFG}.bak-i2cpoll-${ts}-$$"
   cp "${CFG}" "${bak}" || die "备份失败"
@@ -65,7 +68,7 @@ case "${1:-status}" in
       *" ${ARG} "*) ;;
       *) say "已经是【中断】模式，无需改动"; exit 0 ;;
     esac
-    new="$(printf '%s' "${V}" | tr ' ' '\n' | grep -vxF "${ARG}" | paste -sd' ' -)"
+    new="$(printf '%s' "${V}" | tr ' ' '\n' | grep -vxF -e "${ARG}" | paste -sd' ' -)"
     write_args "${new}"
     say
     say "重启后触控板将走 GPIO 中断。若触控板完全不响应，运行："
