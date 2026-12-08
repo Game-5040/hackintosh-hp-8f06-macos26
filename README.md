@@ -3,7 +3,7 @@
 > 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
 > 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.3** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
-> 已知缺口：睡眠（无 S3）、部分图标残影（3.1 仍有）、iPhone 5 GHz 热点、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
+> 已知缺口：睡眠（无 S3）、部分图标残影（3.3 仍有）、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
 
 ## 机器
 
@@ -27,7 +27,7 @@
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见第二节） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon 记住亮度（PR #312 在本机未生效） |
 | HiDPI 缩放 | ⚠️ | `nvfbhidpi=1` + 驱动的「看起来像」尺寸；非整倍 HiDPI 未暴露，只能整倍 2×（1280×800） |
-| Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.5**（核心 + 原生前端 + 蓝牙固件三合一，已内置自建 AWDL） |
+| Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.5**（核心 + 原生前端 + 蓝牙固件三合一）+ **含 AWDL 的构建** |
 | 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` **0.3.0** + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
 | 音频输出 | ✅ | `AppleALC` 1.9.9 + **`SimpleHDA` 1.0.0** + layout 11；驱动 2.7 起自带 `NMXAudio`，实测接管了 ALC245 输出 |
 | 电池 / 充电状态 | ✅ | `SSDT-AC` + `_PSR`/`_Q20` 重命名（26 上充电实时更新；"电源适配器已连接"指示不显示） |
@@ -39,7 +39,7 @@
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
-| AirDrop / 连续互通 | ✅ | **自建 AWDL 驱动**（`wtl/awdl/`，基于上游 `awdl-full-test`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机、Watch 解锁可用，无线 Sidecar 待解（见第二十一节） |
+| AirDrop / 连续互通 | ✅ | **AWDL 来自上游 PR #17**（KSLengYu，基线 `awdl-full-test`），本机做集成/构建/排障（`wtl/awdl/`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机、Watch 解锁、iPhone 5 GHz 热点可用，无线 Sidecar 待解（见第二十一节） |
 
 ---
 
@@ -439,11 +439,13 @@ done
 | 缺口 | 表现 |
 |---|---|
 | WPA3-SAE / 企业级 802.1X | `MtkScan` 里标 `!`，点了也连不上 |
-| AWDL | 没有 `awdl0`，AirDrop / 连续互通 / 隔空播放都不可用 |
+| AWDL | 上游原版驱动没有 `awdl0`；换含 PR #17 的构建后可用（见第二十一节） |
 | 区域码 | `setCOUNTRY_CODE` 只记录不执行，DFS 频道只能被动扫描 |
-| **iPhone 5 GHz 热点** | 驱动缓存里有、标着可加入，但 airportd 拿不到，见下 |
+| ~~iPhone 5 GHz 热点~~ | **已解决**：AWDL 更新后 5 GHz 热点可直接加入（旧版本的现象见下） |
 
-## iPhone 热点：只有 2.4 GHz 能用
+## iPhone 热点：旧版本只能 2.4 GHz（已在 AWDL 更新后解决）
+
+> **2026-12-08 更新**：换含 PR #17 的 AWDL 构建后，iPhone 的 **5 GHz** 热点可以直接从菜单加入，不需要再降「最大化兼容性」。下面这段保留为旧版本（0.15.0，无 AWDL）的现场记录。
 
 实测（2026-11，WTLWireless 0.15.0 / macOS 26.7.3）：
 
@@ -453,7 +455,7 @@ done
 | iPhone 2.4 GHz（ch6） | `iPhone 12 mini/6/-31/wpa2` | 加入成功 | `172.20.10.2`，能上网 |
 | 安卓 5 GHz 热点（ch149） | 有 | 加入成功 | 正常 |
 
-也就是说：**安卓的 5 GHz 热点能用，iPhone 的 5 GHz 热点不能**；iPhone 打开「最大化兼容性」降到 2.4 GHz 后就稳定了。
+也就是说（旧版本）：**安卓的 5 GHz 热点能用，iPhone 的 5 GHz 热点不能**；当时只能让 iPhone 打开「最大化兼容性」降到 2.4 GHz。
 
 菜单里那条同名条目是「连续互通热点」（Instant Hotspot），走 AWDL，本来就用不了，要走命令行：
 
@@ -948,7 +950,7 @@ OC: Watchdog status is 0
 | OC 菜单突然多出 Recovery / `1401:` 工具条目 | 1401 写配置时重置了 `HideAuxiliary`（且它会新装两个工具，默认非辅助） | `HideAuxiliary = true`，并把工具条目的 `Auxiliary` 设为 `true` |
 | Wi-Fi 保存过的网络连不上（一直转圈后失败） | 旧的保存状态（密码/PMK/私有 MAC）与当前驱动不符 | 系统设置里**忘记此网络**后重新连接；必要时关闭「私有 Wi-Fi 地址」 |
 | 蓝牙连一会儿自己关闭又打开 | 固件加载器 0.2.2 的重置循环 bug（bluetoothd 反复 SIGBUS 崩溃） | 升到 **0.2.4+**（0.2.3 修自动关闭、0.2.4 修重置循环；0.15.0 起并进 `WTLWireless.Bt`） |
-| iPhone 个人热点在 Wi-Fi 菜单里点了没反应 / 报找不到网络 | 菜单那条是**连续互通热点**（Instant Hotspot），走 AWDL；而且 iPhone 的 **5 GHz** 热点驱动看不见（缓存里有、标可加入，airportd 仍报 `Could not find network`） | iPhone 打开「最大化兼容性」降到 2.4 GHz，再用「其他…」或 `networksetup -setairportnetwork en1 "iPhone 12 mini" "密码"`；脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh) |
+| iPhone 个人热点在 Wi-Fi 菜单里点了没反应 / 报找不到网络 | 旧版本（无 AWDL）：菜单那条是**连续互通热点**，且 iPhone 的 5 GHz 热点 airportd 看不见 | 装含 PR #17 的 AWDL 构建后直接可用；旧版本只能降到 2.4 GHz，脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh) |
 | Wi-Fi 扫描很慢 / 部分网络看不到 | `setCOUNTRY_CODE` 被驱动"只记录不执行"，区域码停在 `XZ`，DFS 频道只能被动扫描 | 路由器 5GHz 固定到 36–48 或 149–161（避开 52–144） |
 | 硬断电后 `diskutil mount disk0s1` 报 `failed to mount`，但 `fsck_msdos` 说文件系统正常 | 多次硬断电留下 FAT 脏标记 | `sudo diskutil repairVolume disk0s1` 再挂载；文件系统本身没坏 |
 | 自己编的 kext 注入 `Success`、`probe`/`start` 都过了，设备却始终不出现 | 手工链接（CLT + MacKernelSDK + 手写 `_kmod_info`）出的二进制在 `IOHIDDevice` 这层行为不稳定，同一份二进制两次开机结果不同 | 装完整 Xcode 用 `xcodebuild` 出二进制；没有 Xcode 时不要在这条路上继续猜 |
@@ -1494,7 +1496,7 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
 - 补丁代码单独成库：[s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 
-# 二十一、连续互通：自建 AWDL 驱动（AirDrop / 通用控制 / 相机 / Sidecar / Watch 解锁）
+# 二十一、连续互通：AWDL 是谁写的、这台机器上哪些真的能用
 
 > 完整过程（每条被证伪的假设、日志、装机哈希、给上游的回复）见 [docs/连续互通攻关全过程-2026-12-05至12-08.md](docs/连续互通攻关全过程-2026-12-05至12-08.md)；按改动编号的技术记录见 `docs/连续互通-AWDL改动记录.md`。
 
@@ -1508,9 +1510,13 @@ ifconfig awdl0                       # 不存在
 log show --last 2m | grep -i awdl    # Failed to match cached interface (role=awdl parent=(null)) err=45
 ```
 
-而 AirDrop、接力、Sidecar、连续互通相机、Watch 解锁全部压在 AWDL 上——没有它，这些功能不是「慢」而是「根本没有路径」。所以走的是**自建驱动**这条路：起点是 KSLengYu 的 PR #17（`bbbeb1c`，基于 0.15.5），后来整体换到作者自己的 `awdl-full-test` 分支（`9558b3b`）。
+而 AirDrop、接力、Sidecar、连续互通相机、Watch 解锁全部压在 AWDL 上——没有它，这些功能不是「慢」而是「根本没有路径」。
+
+**AWDL 的实现不是我们写的**：本体来自 KSLengYu 的 PR #17（`bbbeb1c`，基于 WTLWireless 0.15.5），后来整体换到作者自己的 `awdl-full-test` 分支（`9558b3b`）。本机做的是集成与排障：确认 ABI 并用 `ABI=25G332 ./build.sh` 构建（仓库没有 `abi/25G342`，守卫按 XNU 匹配）、把驱动注入进 OpenCore、补 BLE 侧两个补丁（`BtLeDlFix` / `BtRpaFix`），以及逐项验证下面的能力表。
 
 ## 五个阶段（每个都是「先加计数器，再改代码」）
+
+> 下表的 1–4 都落在 AWDL 代码里（上游 PR #17 与本地补丁混合，具体编号见 `docs/连续互通-AWDL改动记录.md`）；第 5 项根本不是驱动问题。
 
 | 阶段 | 现象 | 真根因 | 修法 |
 |---|---|---|---|
@@ -1544,7 +1550,7 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 ## 装机与验证
 
 ```bash
-# 驱动（自建 AWDL 版，含回滚）
+# 驱动（含 AWDL 的构建，含回滚）
 sudo bash wtl/awdl/install-awdl.sh install
 bash wtl/awdl/install-awdl.sh status
 
@@ -1565,7 +1571,7 @@ sudo bash wtl/awdl/install-awdl.sh rollback
 
 - **无线周期性拆连**：Sidecar 31 s、连续互通相机 17–40 s 断，日志显示是 iPad 侧主动关连接；候选根因一致，未定位到具体帧。
 - **无线桌上视角黑屏**、**无线相机特效只能切一次**：大概率同一条。
-- **iPhone 5 GHz 个人热点**仍然失败（`MtkNativeRejected` +64/+128、核心侧 `result=5` = `MTK_JOIN_AUTH_TIMEOUT`），2.4 GHz 与 Android 5 GHz 正常；已单独报给上游。
+- ~~iPhone 5 GHz 个人热点~~：**已解决**——换含 PR #17 的 AWDL 构建后，5 GHz 热点可直接从菜单加入。旧版本的症状（`MtkNativeRejected` +64/+128、核心侧 `result=5` = `MTK_JOIN_AUTH_TIMEOUT`）保留在 `docs/连续互通攻关全过程` 与 issue 记录里。
 
 ---
 
