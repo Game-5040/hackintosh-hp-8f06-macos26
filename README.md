@@ -1,9 +1,9 @@
 # HP 笔记本（Ryzen 9 9955HX + RTX 5070）黑苹果 macOS 26 Tahoe 实战记录
 
 > 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
-> 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.1** + **WTLWireless 0.15.0**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
+> 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.3** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
-> 已知缺口：睡眠（无 S3）、AirDrop（无 AWDL）、部分图标残影（3.1 仍有）、iPhone 5 GHz 热点。
+> 已知缺口：睡眠（无 S3）、部分图标残影（3.1 仍有）、iPhone 5 GHz 热点、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
 
 ## 机器
 
@@ -27,8 +27,8 @@
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见第二节） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon 记住亮度（PR #312 在本机未生效） |
 | HiDPI 缩放 | ⚠️ | `nvfbhidpi=1` + 驱动的「看起来像」尺寸；非整倍 HiDPI 未暴露，只能整倍 2×（1280×800） |
-| Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.0**（核心 + 原生前端 + 蓝牙固件三合一） |
-| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.0 + `BlueToolFixup` 2.7.2 + `LegionBtFix` **0.3.0** |
+| Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.5**（核心 + 原生前端 + 蓝牙固件三合一，已内置自建 AWDL） |
+| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` **0.3.0** + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
 | 音频输出 | ✅ | `AppleALC` 1.9.9 + **`SimpleHDA` 1.0.0** + layout 11；驱动 2.7 起自带 `NMXAudio`，实测接管了 ALC245 输出 |
 | 电池 / 充电状态 | ✅ | `SSDT-AC` + `_PSR`/`_Q20` 重命名（26 上充电实时更新；"电源适配器已连接"指示不显示） |
 | Windows 双系统引导 | ✅ | `LauncherOption = Full` + 自定义 `Entries` 图标 |
@@ -39,7 +39,7 @@
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
-| AirDrop / 连续互通 | ❌ | 驱动无 `awdl0`（AWDL 未实现）；可行性分析见 [docs/airdrop-feasibility.md](docs/airdrop-feasibility.md) |
+| AirDrop / 连续互通 | ✅ | **自建 AWDL 驱动**（`wtl/awdl/`，基于上游 `awdl-full-test`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机、Watch 解锁可用，无线 Sidecar 待解（见第二十一节） |
 
 ---
 
@@ -1494,7 +1494,82 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
 - 补丁代码单独成库：[s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 
-# 二十一、后续计划
+# 二十一、连续互通：自建 AWDL 驱动（AirDrop / 通用控制 / 相机 / Sidecar / Watch 解锁）
+
+> 完整过程（每条被证伪的假设、日志、装机哈希、给上游的回复）见 [docs/连续互通攻关全过程-2026-12-05至12-08.md](docs/连续互通攻关全过程-2026-12-05至12-08.md)；按改动编号的技术记录见 `docs/连续互通-AWDL改动记录.md`。
+
+## 为什么必须动驱动
+
+watchthelight 的 `WTLWireless` 只做 Wi-Fi 与蓝牙，**没有 AWDL**（Apple Wireless Direct Link）：
+
+```bash
+# 装原版驱动时
+ifconfig awdl0                       # 不存在
+log show --last 2m | grep -i awdl    # Failed to match cached interface (role=awdl parent=(null)) err=45
+```
+
+而 AirDrop、接力、Sidecar、连续互通相机、Watch 解锁全部压在 AWDL 上——没有它，这些功能不是「慢」而是「根本没有路径」。所以走的是**自建驱动**这条路：起点是 KSLengYu 的 PR #17（`bbbeb1c`，基于 0.15.5），后来整体换到作者自己的 `awdl-full-test` 分支（`9558b3b`）。
+
+## 五个阶段（每个都是「先加计数器，再改代码」）
+
+| 阶段 | 现象 | 真根因 | 修法 |
+|---|---|---|---|
+| 1 | AirDrop 只发不收，`MtkAwdlPeers = none` | MIF 在信道 44 发，iPhone 的 PSF 在 149 | `opAwdlSetState` 跟随基础设施信道下 `awdl_set_state`（`mtkawdlforce=1` 留作逃生口） |
+| 2 | peer 表空、BA 建不起来 | BA 帧不注册 peer | `rxAwdlCheck` 里兜底 `noteAwdlPeer` |
+| 3 | 停泊期收不到数据 | RX 过滤（`snif 0/0`） | 打开 promisc |
+| 4 | 发现期偶发失败 | iPad 的 PSF 序列里 slot 8 会去信道 6 | 每 4 个 dwell 用 80–100 ms ROC 去 6（默认关，`mtkawdlch6=1` 打开） |
+| 5 | 反向发现（设备看不到 Mac） | 不是驱动，是 `bluetoothd` 的 BLE 广播栈不启动 | `BtLeDlFix` 补丁（当前 1.4.0） |
+
+**最关键的一次误判**：把 BLE 广播问题当成驱动问题查了两天。实际 `CoreBluetooth` 假广告（只有名字 14 字节）也扫不到、`bluetoothd` 零报错 —— 说明帧没出蓝牙控制器，与 AWDL 代码无关。
+
+## 换上游基线才是生产力的开始
+
+自研 fork 能把链路跑起来，但传输只有 ~100 KB/s；换到 `awdl-full-test` 后直接 30–45 MB/s（同一台 iPhone、同一个文件）。教训：**自研 fork 用来定位，日常用上游基线**。
+
+## 现状（2026-12-08）
+
+| 能力 | 状态 |
+|---|---|
+| AirDrop Mac→设备 | ✅ 30–45 MB/s |
+| AirDrop 设备→Mac | ✅ |
+| 通用控制 | ✅ |
+| 连续互通相机（无线/有线） | ✅ 出画面（无线特效只能切一次） |
+| 连续互通麦克风 | ✅ |
+| Sidecar 有线 | ✅（含特效、桌上视角） |
+| Sidecar 无线 | ❌ 每 31 s 断（iPad 主动 `Read EOF`） |
+| 桌上视角 | 有线 ✅ / 无线 ❌ |
+| Watch 解锁 | ✅（12-08 起，`BtRpaFix` + `BtLeDlFix` 之后） |
+| AirPlay 音频（iPhone→Mac） | ✅ 上游基线下可长播（~12 min，0 断流） |
+
+## 装机与验证
+
+```bash
+# 驱动（自建 AWDL 版，含回滚）
+sudo bash wtl/awdl/install-awdl.sh install
+bash wtl/awdl/install-awdl.sh status
+
+# 关键：awdl0 / llw0 必须都在，且 MtkAwdlVif 里 grants/rocrx 在涨
+ifconfig awdl0 ; ifconfig llw0
+ioreg -rc WTLWirelessNative -w0 | grep -E "MtkAwdl(Vif|Peers|Data|DataTxs|Ba|Sync|ChanSeq)"
+
+# 反向发现（BLE）看这里：扫不到广告就先查 BLE 栈
+sudo bash wtl/awdl/install-btledlfix.sh install
+
+# 回滚
+sudo bash wtl/awdl/install-awdl.sh rollback
+```
+
+判读要点：`awdl0` 在但 `Peers = none` → 发现层没通（先查信道与 peer 注册）；`DataTxs` 全是 `w18` → 单播被降级成广播；`MtkAwdlCh soc/tgt` 不一致 → 信道跟随没生效。
+
+## 已知边界（不是「再调调」能解决的）
+
+- **无线周期性拆连**：Sidecar 31 s、连续互通相机 17–40 s 断，日志显示是 iPad 侧主动关连接；候选根因一致，未定位到具体帧。
+- **无线桌上视角黑屏**、**无线相机特效只能切一次**：大概率同一条。
+- **iPhone 5 GHz 个人热点**仍然失败（`MtkNativeRejected` +64/+128、核心侧 `result=5` = `MTK_JOIN_AUTH_TIMEOUT`），2.4 GHz 与 Android 5 GHz 正常；已单独报给上游。
+
+---
+
+# 二十二、后续计划
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
 - [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
@@ -1504,7 +1579,7 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
-- [ ] AirDrop / AWDL：驱动无 `awdl0`；移植 Owly 的可行性、工作量与验证方法见 [docs/airdrop-feasibility.md](docs/airdrop-feasibility.md)
+- [x] AirDrop / AWDL：自建驱动已可用（见第二十一节）；剩无线 Sidecar 31 s 断与桌上视角黑屏
 - [ ] 触控板跟手：AMD GPIO 中断模式跑不通（多次改动均卡死在启动末尾），目前靠 230 Hz 轮询；两段式轮询的代码已写好但手工链接的二进制过不了 `IOHIDDevice`，需要先装完整 Xcode（见第十九节「重编 `VoodooI2CHID` 的尝试」）
 
 ---
