@@ -3,6 +3,7 @@
 > 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
 > 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.3** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
+> 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
 > 已知缺口：睡眠（无 S3）、部分图标残影（3.3 仍有）、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
 
 ## 机器
@@ -36,6 +37,8 @@
 | USB 端口映射 | ✅ | `USBToolBox` + 手工修正的 `UTBMap`（9 个端口，内部 255） |
 | 内置麦克风 | ✅ | **自研**：`ACPCapture.kext`（ACP6x PDM DMA）+ `ACPMicPlugin.driver`（HAL 输入，含高通/AGC/门限） |
 | Siri / 听写 | ✅ | HAL 插件暴露 `'imic'` 数据源控件（Siri 只认这个，见第十节） |
+| 风扇曲线 | ✅ | 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.7（fork 修补）+ `fand` 守护：EC `0x62` 手动位 + `0x34/0x35` 目标转速（见第二十二节） |
+| CPU 频率上限 | ✅ | 同上 kext 写 AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf`：`76/115/135/226` ≈ 2.18/3.30/3.87 GHz/不限（见第二十二节） |
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
@@ -972,6 +975,7 @@ OC: Watchdog status is 0
 
 | 项目 | 用途 |
 |---|---|
+| [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) | **同板同 CPU 的上游**（MIT）：EC 寄存器地图、`ECFanPMIO` 的 `kern.ecfan*`/`kern.cppc*` 接口、`fan` CLI 与曲线思路；第二十二节的风扇与限频建立在这份数据上 |
 | [nullmoth/1401](https://github.com/nullmoth/1401) | NVIDIA 黑苹果一键工具（含 Tahoe 升级准备） |
 | [nullmoth/nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver) | NVIDIA Metal 驱动 |
 | [watchthelight-labs/WTLWireless](https://github.com/watchthelight-labs/WTLWireless) | MT7925 Wi-Fi 驱动 + 原生菜单 + 蓝牙固件（0.15.0 三合一） |
@@ -1575,12 +1579,117 @@ sudo bash wtl/awdl/install-awdl.sh rollback
 
 ---
 
-# 二十二、后续计划
+# 二十二、风扇曲线与 CPU 频率上限（已上线）
+
+> 这一节的寄存器地图、`sysctl` 接口与曲线思路**来自上游** [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）：同板 `103c:8f06`、同 CPU 9955HX。本机做的是 fork 修补 + 用户态策略 + 实测，**作者出处见本节末尾的致谢**。
+
+## 结论
+
+原厂风扇曲线保守，重载时温度冲高、噪音大；本机 `FAN0` 是空壳（无 `_HID`/`_FST`），`AppleSMC` 也没有风扇键，所以最终走 **EC 直写**：
+
+1. **风扇**：EC 手动模式（`0x62 = 0x0E`）+ 目标转速（`0x34`/`0x35`），用户态 `fand` 按 CPU 温度调速，带 EMA 平滑、升降档确认、10 s 心跳租约、30 s 无心跳自动交还 EC、0 RPM 兜底；
+2. **CPU 频率上限**：AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf` 全核钳位，不改电压、不碰 P-State 表；
+3. **电源状态**：插拔 AC 1–10 s 内自动切「性能/节能」；
+4. **跨系统**：macOS 关机/重启时清 EC 手动位并复位 CPPC，进 Windows 后风扇恢复自动。
+
+## EC 寄存器（本机实测）
+
+| 地址 | 含义 | 取值 |
+|---|---|---|
+| `0x34` / `0x35` | 风扇 1/2 目标转速 | 100 RPM 单位，`0x32` = 5000 RPM，`0xFF` = 交回 EC |
+| `0x62` | 风扇模式 | `0x0E` 手动 / `0x00` 自动（bit1 是手动位） |
+| `0xB0`–`0xB3` | 风扇 1/2 实际转速 | 低/高字节，RPM |
+| `0x57` | CPU 温度 | °C（插拔 AC 时偶发脏读 `0xF2`，必须过滤） |
+| `0xB7` | GPU 温度 | °C |
+| `0x40` | AC 状态 | bit0：插电 1 / 电池 0 |
+
+**证伪的**：`0x63` 倒计时（手动位保持 3 分钟不掉，恒 0）、`0x2C/0x2D` 写入口、WMI `WMAA/GM29`（macOS 下死锁）。功耗墙 `0x37/0x38` 只读到 0，macOS 下未验证可写，因此**没有启用**。
+
+## CPPC：频率上限怎么算
+
+`MSR 0xC00102B3` 的 `[7:0] MaxPerf`，线性区 `MaxPerf 45–155` 满足 `MHz ≈ MaxPerf × 28.65`（误差 < 0.5%）：
+
+| 档位 | `MaxPerf` | 约合频率 | 用途 |
+|---|---|---|---|
+| eco | 76 | 2.18 GHz | 电池 |
+| office | 115 | 3.30 GHz | 插电日常 |
+| balanced | 135 | 3.87 GHz | 编译/多任务 |
+| full | 226 | 不限 | 基准测试 |
+
+实测：`MaxPerf=105`（3.0 GHz）时 8 线程满载 30–33 W；不限频同负载 > 50 W。
+
+## 三个组件
+
+| 文件 | 形态 | 职责 |
+|---|---|---|
+| `ECFanPMIO.kext` 0.2.7 | C++ kext（61,104 B） | 只做 EC 原语：读写互斥、双读一致性、写后回读、`kern.ecfan*` / `kern.cppc*` / `kern.ecpl*`，以及关机钩子 |
+| `fand` | bash + LaunchDaemon | 每 5 s 读 `0x57`，按曲线写 `kern.ecfan_set`，10 s 心跳续租 |
+| `cpuctl` | bash + LaunchDaemon | 每 10 s 看电源/温度/模式文件，切 `kern.cppc_set`（AC→office、电池→eco、≥92 °C→thermal） |
+| `CPUctl.app` | Swift/AppKit（89,360 B） | 菜单栏：温度、RPM、功耗、当前档位、六档按钮、3 分钟功耗曲线、桌面小组件 |
+
+策略留在用户态是刻意的：曲线可以随时改、崩了有租约兜底、kext 里不跑策略。
+
+## 与上游的差异（fork 了什么）
+
+上游 0.2 有两个真 bug，fork 后修掉并补了保护：
+
+- **手动位判断恒假** → `fan 55` 不生效；
+- **`auto` 退出无效** → 交不回 EC；
+- 新增**心跳租约**（10 s 续、30 s 到期回 auto）与**内核看门狗**；
+- EC 读取改**双读一致性**，`0x57` 走 `ec_read_stable`，用户态再叠 `5–110 °C` 过滤（插拔 AC 那次 `0xF2` 脏读导致 70 s 狂转，就是这条过来的）；
+- **关机钩子**（0.2.5–0.2.7）：`systemWillShutdown` 里清手动位 + 复位 CPPC，避免带着 `0x0E` 进 Windows。
+
+## 实测记录
+
+| 项目 | 结果 |
+|---|---|
+| `fan 55` | `ctrl=0x0e srp=30`，fan1 ≈ 2998 RPM（目标 3000，无过冲） |
+| `fan auto` | `ctrl=0x00 srp=255`，交回 EC |
+| 180 s 稳定 | 手动位保持、RPM 稳定、`0x63 = 0` |
+| 租约 | 单次心跳后停写，30 s 自动回 auto |
+| 重启自启 | `fand` / `cpuctl` / `CPUctl` 全部起来；电池 → eco 2.18 GHz，插 AC → office 3.30 GHz（≤ 10 s） |
+| 关机 | S5 与热复位都清手动位，进 Windows 风扇自动模式正常 |
+
+## 已知未做
+
+- **功耗墙 `0x37/0x38`**：本机只读为 0，macOS 未验证可写（上游在 Windows 用 PawnIO 验证过），**不启用**；
+- **SMC 风扇键**：未实现，第三方风扇 App 看不到风扇；本方案不依赖它；
+- **`kern.cpufreq`**：APERF/MPERF 估算，读数不可靠，判断限频看 `kern.cppc max` + `kern.cpupower` + 温度；
+- **曲线仍偏保守**：85 °C 以上才拉 90%，重载可能到 85–90 °C，需要更安静/更凉可以自己改档。
+
+## 回滚
+
+```bash
+sudo bash tools/fanctl/fand-install.sh remove      # 交还 EC，风扇回自动
+sudo bash tools/fanctl/install.sh rollback         # 卸 kext + 还原 config
+sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启）
+```
+
+最坏情况：删掉 ESP 上的 `ECFanPMIO.kext` 与 config 里那一条，风扇就回到 EC 自动。
+
+## 致谢
+
+**这一节的数据与代码出处归上游作者**：[@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT 许可）——同板同 CPU 的 EC 寄存器地图、`kern.ecfan*` / `kern.cppc*` 的接口设计、`fan` CLI 与曲线思路都来自那里。没有这份上游数据，这台机器上这些路一条都走不通。
+
+`SSDT-AC` v2（读 EC `0x40` + `_Q20` 通知，把拔电显示从「等轮询」变成 1–2 s）来自 1401 生成的 EFI，一并致谢。
+
+详细文档：
+
+- [风扇与 CPU 调度 · 实施计划](docs/风扇与CPU调度-实施计划.md)（调研、三条技术路线、P0–P6 分阶段）
+- [风扇与 CPU 调度 · 交付文档](docs/风扇与CPU调度-交付文档.md)（寄存器、架构、验证记录、运维手册、决策记录）
+- [风扇与 CPU 调度 · 技术要求](docs/风扇与CPU调度-技术要求.md)（最初的需求与安全边界）
+- [Zfan 复用评估](docs/Zfan复用评估.md)（上游审计：能用什么、哪些是死代码）
+
+---
+
+# 二十三、后续计划
 
 - [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
 - [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
 - [x] GPU 温度：自研 `GPUTemp.kext` 读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 `TG0D`/`TG0P`（见第二节）
 - [ ] GPU 温度进驱动自己的 `PerformanceStatistics`：上游 `NVAccel` 硬编码 `0x20460`，要改驱动本体（偏移换成 `0xAD0A90` 即可解出，但改的是别人的代码）
+- [x] 风扇曲线与 CPU 频率上限：`ECFanPMIO.kext` + `fand` + `cpuctl` + `CPUctl.app` 已上线（上游 Zfan，见第二十二节）
+- [ ] 功耗墙（EC `0x37/0x38`）：本机只读为 0，macOS 下写入未验证，暂不启用
 - [x] 关机断电：`S5UsbKill.kext`（PM 树 + `systemWillShutdown` + 清 PME/D3hot），见第二十节
 - [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
