@@ -1,10 +1,11 @@
 # HP 笔记本（Ryzen 9 9955HX + RTX 5070）黑苹果 macOS 26 Tahoe 实战记录
 
 > 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
-> 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.3** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
+> 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.4.1** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
+> 风扇曲线与 CPU 频率上限基于 [@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）跑通，出处与致谢见第二十二节。
 > 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
-> 已知缺口：睡眠（无 S3）、部分图标残影（3.3 仍有）、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
+> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
 
 ## 机器
 
@@ -24,7 +25,7 @@
 
 | 功能 | 状态 | 方案 |
 |---|---|---|
-| 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.1** |
+| 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.4.1** |
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见第二节） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon 记住亮度（PR #312 在本机未生效） |
 | HiDPI 缩放 | ⚠️ | `nvfbhidpi=1` + 驱动的「看起来像」尺寸；非整倍 HiDPI 未暴露，只能整倍 2×（1280×800） |
@@ -1691,7 +1692,7 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 - [x] 风扇曲线与 CPU 频率上限：`ECFanPMIO.kext` + `fand` + `cpuctl` + `CPUctl.app` 已上线（上游 Zfan，见第二十二节）
 - [ ] 功耗墙（EC `0x37/0x38`）：本机只读为 0，macOS 下写入未验证，暂不启用
 - [x] 关机断电：`S5UsbKill.kext`（PM 树 + `systemWillShutdown` + 清 PME/D3hot），见第二十节
-- [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.1 未修；上报材料已备
+- [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.4.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
 - [x] AirDrop / AWDL：自建驱动已可用（见第二十一节）；剩无线 Sidecar 31 s 断与桌上视角黑屏
