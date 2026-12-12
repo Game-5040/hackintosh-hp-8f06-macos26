@@ -724,7 +724,7 @@ supports1080pEncoding        = 0
 | 相机特效（背景虚化/人物居中） | ✅ | 12-12 用户复测：无线连续切换正常；见 §27.3 备注 |
 | 桌上视角（Desk View） | ✅ | 12-12 用户复测无线可用；见 §27.3 备注 |
 | 连续互通麦克风 | ✅ | |
-| Watch 解锁 | ⚠️ 不稳定 | 信任/配对已通过，偶尔 1–2s 成功；多数 `Ranging Timeout` 或 `AWDL info exchange failed (-6723)` |
+| Watch 解锁 | ✅ | 12-12 复测稳定：信任/配对 + `BtRpaFix` 0.2.0 + `BtLeDlFix` 1.4.0 后正常解锁；偶发 `Ranging Timeout` 不改判定 |
 | AirPlay 音频（iPhone→Mac） | ✅ | 上游基线下长播 ~12 min 无断流 |
 | Sidecar 期间 AirDrop | ❌（预期） | 单射频时分，断开 Sidecar 后恢复 |
 
@@ -744,7 +744,7 @@ supports1080pEncoding        = 0
 ### 27.3 已知限制
 
 1. Sidecar 无线 2732×2048 下 50–58fps（60Hz 有轻微 judder）；`threads=8` 反而 36–40fps，已回退。
-3. Watch 解锁依赖 AWDL info exchange（-6723），成功率不稳定，暂不作为交付项。
+3. ~~Watch 解锁不稳定~~：12-12 复测稳定（长时间使用未再出现持续失败）；早期 `-6723` 归因于 BLE 广播栈与 AWDL info exchange，两者都已修。
 4. 单射频时分：Sidecar/相机大流量期间 AirDrop 不可用属预期。
 
 **27.3 备注（12-12 更新）**：无线相机特效二次切换冻结、无线桌上视角黑屏，在 12-08 曾以 `caps+usable+magic` 组合垫片复现；12-09 起改用 **caps-only**（只改 `VCHardwareSettingsMac` 的 5 个能力位，不再伪造 `usable/magic`），12-12 用户复测**两者均正常**（特效连续切换、桌上视角有画面）。归因倾向 `usable/magic` 的伪造干扰了二次重协商/第二路流建立，但未做 A/B 隔离，标记为 `[假设]`。

@@ -5,8 +5,8 @@
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
 > 风扇曲线与 CPU 频率上限基于 [@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）跑通，出处与致谢见第二十二节。
 > 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
-> 连续互通现在可用：AirDrop 双向、通用控制、连续互通相机、**无线 Sidecar 50–58 fps**（见第二十一节）；Watch 解锁仍不稳定。
-> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、Watch 解锁成功率不稳。
+> 连续互通全部可用：AirDrop 双向、通用控制、连续互通相机（含特效）、有线/无线 Sidecar（无线 **50–58 fps**）、无线桌上视角、Apple Watch 解锁（见第二十一节）。
+> 已知缺口：睡眠（无 S3，FADT 只有 Modern Standby）、部分图标残影（NVIDIA 3.4.1 仍有）。
 
 ## 机器
 
@@ -45,11 +45,11 @@
 | 无线 Sidecar | ✅ | `native420` 采集 + x264 threads=4：50–58 fps、`gap_max 44–70 ms`（见第二十一节） |
 | 通用控制（AP≠149） | ✅ | 31/32 dwell 留守本信道，ROC 25→10 次/s |
 | 相机特效 / 桌上视角 | ✅ | 12-12 复测：无线特效可连续切换、无线桌上视角有画面（`caps-only` 垫片） |
-| Watch 解锁 | ⚠️ | 信任/配对通过，多数止于 `AWDL info exchange failed (-6723)` |
+| Apple Watch 解锁 | ✅ | 信任/配对 + `BtRpaFix` 0.2.0 + `BtLeDlFix` 1.4.0 后正常（12-12 复测稳定） |
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
-| AirDrop / 连续互通 | ✅ | **AWDL 来自上游 PR #17**（KSLengYu，基线 `awdl-full-test`），本机做集成/构建/排障（`wtl/awdl/`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机、Watch 解锁、iPhone 5 GHz 热点可用，无线 Sidecar 待解（见第二十一节） |
+| AirDrop / 连续互通 | ✅ | **AWDL 来自上游 PR #17**（KSLengYu，基线 `awdl-full-test`），本机做集成/构建/排障（`wtl/awdl/`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机（含特效）、有线/无线 Sidecar（无线 50–58 fps）、无线桌上视角、Watch 解锁、iPhone 5 GHz 热点全部可用（见第二十一节） |
 
 ---
 
@@ -1559,7 +1559,7 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 | 相机特效 | ✅ 有线 / 无线都可连续切换 |
 | 桌上视角 | ✅ 有线 / 无线都有画面 |
 | 连续互通麦克风 | ✅ |
-| Watch 解锁 | ⚠️ 不稳定（多数止于 `AWDL info exchange failed (-6723)`） |
+| Apple Watch 解锁 | ✅（12-12 复测稳定） |
 | AirPlay 音频（iPhone→Mac） | ✅ 长播 ~12 min 0 断流 |
 | Sidecar 期间 AirDrop | ❌ 预期（单射频时分，断开 Sidecar 即恢复） |
 
@@ -1597,8 +1597,8 @@ AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个�
 ## 已知边界（不是「再调调」能解决的）
 
 - **无线 Sidecar 50–58 fps**：2732×2048 下不到 60，轻微 judder；`x264 threads=8` 反而掉到 36–40 fps，已回退到 4。
-- **Watch 解锁**依赖 AWDL info exchange（`-6723`），成功率不稳定，不作为交付项。
 - **单射频时分**：Sidecar/相机大流量期间 AirDrop 不可用属预期（真 Mac 多信道可共存，这套驱动做不到）。
+- ~~Watch 解锁~~：早期不稳定归因于 BLE 广播栈 + AWDL info exchange，两者修完后 12-12 复测稳定。
 - ~~iPhone 5 GHz 个人热点~~：**已解决**——含 PR #17 的 AWDL 构建下，5 GHz 热点可直接从菜单加入。
 
 ---
@@ -1725,7 +1725,7 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
 - [x] AirDrop / AWDL：上游 PR #17 基线下全部可用（AirDrop 双向、通用控制、相机、无线 Sidecar 50–58 fps、相机特效、无线桌上视角），见第二十一节
-- [ ] Watch 解锁：信任/配对已过，多数止于 `AWDL info exchange failed (-6723)`，成功率不稳
+- [x] Apple Watch 解锁：`BtRpaFix` + `BtLeDlFix` 后正常，12-12 复测稳定
 - [ ] 触控板跟手：AMD GPIO 中断模式跑不通（多次改动均卡死在启动末尾），目前靠 230 Hz 轮询；两段式轮询的代码已写好但手工链接的二进制过不了 `IOHIDDevice`，需要先装完整 Xcode（见第十九节「重编 `VoodooI2CHID` 的尝试」）
 
 ---
