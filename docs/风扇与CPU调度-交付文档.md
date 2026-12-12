@@ -116,7 +116,7 @@
 | `ECFanPMIO.kext` | C++ kext | EC 访问原语；风扇手动/自动；CPPC 全核写；功耗墙读写；只读遥测 |
 | `fand` | bash + LaunchDaemon | 每 5 s 读温度，按曲线写 `kern.ecfan_set`；10 s 心跳续租；EMA 平滑；EC 清手动位后重接管 |
 | `cpuctl` | bash + LaunchDaemon | 每 10 s 看电源/温度/模式文件，切 `kern.cppc_set`；AC→office、电池→eco、≥92°C→thermal |
-| `CPUctl.app` | Swift/AppKit | 菜单栏只显示温度；点击弹出小部件（CPU/GPU 温度、风扇 RPM、功耗、频率上限、当前档位、六档按钮、功耗曲线/退出）；「功耗曲线…」弹 3 分钟浮动窗口（1 s 采样）；内置 WidgetKit 桌面小组件（温度/风扇/功耗/频率上限，1 分钟刷新），点击小组件经 `cpuctl://popover` 深链打开同一弹窗；弹窗内「隐藏/显示菜单栏图标」可收起图标（隐藏后小组件点击在屏幕右上角浮窗打开）；无守护时开机重放 |
+| `CPUctl.app` | Swift/AppKit | 菜单栏只显示温度；小组件点击打开 420×640 控制面板：CPU/GPU/双风扇/功耗四块、自动↔手动开关、手动后四档模式（静音/办公/均衡/狂暴）、风扇自动/内联温控曲线/手动拉条、高级折叠（频率/EPP/功耗墙）、趋势图/自检/设置；深浅色自适应；「功耗曲线…」3 分钟浮动窗口；弹窗内可隐藏菜单栏图标 |
 | `install.sh` | bash | 全量备份 ESP → 装 kext → 改 config → 装 `fan` CLI；支持 rollback/restore |
 | `fix-ssdt-ac.sh` | bash | 备份→换 SSDT-AC v2→md5 校验→失败回滚 |
 | `verify.sh` | bash | 120–180 s 观察风扇手动位、RPM、租约/看门狗，EXIT 自动回 auto |
@@ -127,12 +127,12 @@
 
 | 路径 | 说明 | 状态 |
 |---|---|---|
-| `tools/fanctl/upstream/kext/ECFanPMIO.kext` | 编译产物 61,104 B | ✅ 已装进 ESP |
+| `tools/fanctl/upstream/kext/ECFanPMIO.kext` | 源码 0.2.9（含 0 RPM / EC 冷却补丁） | ✅ 已装进 ESP |
 | `tools/fanctl/upstream/kext/ECFanPMIO.cpp` | 源码（0.2.7，含 fork 补丁） | ✅ |
 | `tools/fanctl/upstream/Zfan.app` | 上游 App 编译产物 316,816 B | ✅ 可编译（未装） |
-| `tools/fanctl/fand.sh` | 风扇曲线守护 | ✅ 已装 `/usr/local/bin/fand`（6,043 B） |
-| `tools/fanctl/cpuctl.sh` | CPPC 策略守护 | ✅ 已装 `/usr/local/bin/cpuctl` |
-| `tools/fanctl/app/CPUctl.app` | 菜单栏 App 89,360 B | ✅ 已装 `/Applications` |
+| `tools/fanctl/fand.sh` | 风扇曲线守护（2 s 轮询、曲线热更新、EC 锁死防护） | ✅ 已装 `/usr/local/bin/fand` |
+| `tools/fanctl/cpuctl.sh` | CPPC 策略守护 + AC 55 W / 电池 25 W 功耗墙 | ✅ 已装 `/usr/local/bin/cpuctl` |
+| `tools/fanctl/app/CPUctl.app` | 菜单栏 App 3.x（面板 / 曲线 / 功耗墙） | ✅ 已装 `/Applications` |
 | `tools/fanctl/install.sh` | kext/config/CLI 安装与回滚 | ✅ |
 | `tools/fanctl/fix-ssdt-ac.sh` | SSDT-AC v2 替换 | ✅ 已执行 |
 | `tools/fanctl/fand-install.sh` | fand 的 LaunchDaemon 安装 | ✅ |
@@ -261,12 +261,12 @@ cpuctl status
 |---|---|---|
 | `0x63` 倒计时 | P1 实测恒 0，未实现续期 | 若某些固件版本有倒计时，靠 fand 的“重接管”兜底 |
 | EC 清手动位 | 插拔 AC 时见过一次 `0x0e→0x08`；已加 5 s 重接管 | 已缓解，未再复现 |
-| 功耗墙 `0x37/0x38` | 本机只读为 0；上游在 Windows 用 PawnIO 验证可写，macOS 未验证 | 未启用，不影响现有功能 |
+| 功耗墙 `0x37/0x38` | 已实测可写：25/35/45 W 分别钳在 ±0.5 W；见 §14.1 | 已启用（App 滑条 + cpuctl 自动） |
 | SMC 风扇键 | 未实现（`AppleSMC` 无风扇 key） | 第三方风扇 App 看不到风扇；本方案不依赖 |
 | `kern.cpufreq` | APERF/MPERF 估算，读数不可靠（见过 3471/5140） | 判断限频用 `kern.cppc max` + `cpupower` + 温度 |
 | 曲线主观调参 | 85°C 以上才 90%，重载时仍可能到 85–90°C | 可按需把 75–84 档调高 |
 | EC 温度脏读 | 插拔 AC 时 `0x57` 偶发 `0xF2`(242°C)，撞上「≥92°C 立即 90%」→ 插电瞬间狂转约 70 s | 已修：fand 只接受 5–110°C（异常忽略并记日志）；kext 改用 `ec_read_stable(0x57)`（下次重启生效） |
-| App 无风扇页 | 菜单栏只管 CPU 档位 | 风扇交给 fand，避免双控制 |
+| EC 手动锁死 | 目标可读回但风扇不执行；重启钩子已验证能清手动位；见 §14.3 | 已缓解（冷却 + 10 s 节流） |
 | 重启进 Windows | 关机（S5）已实测正常；重启（热复位）钩子同样覆盖，但未单独复测 | 若异常，进 Windows 前改用关机 |
 | `/options` 面包屑 | 本机始终写不进 `ecfan-shutdown`（关机时 NVRAM/DT 写入不可靠） | 仅诊断用，以 Windows 风扇行为为准 |
 
@@ -302,10 +302,10 @@ cpuctl status
 | 名字 | 权限 | 说明 |
 |---|---|---|
 | `kern.ecfan` | RO | `fan1 fan2 cpu gpu t2 ctrl srp1 srp2 manual err` |
-| `kern.ecfan_set` | RW | `auto` / `30–90` |
+| `kern.ecfan_set` | RW | `auto` / `0–100`（0 需 kext 0.2.9；>58 °C 自动回 20%） |
 | `kern.fanhb` | RW | 心跳（租约续期） |
 | `kern.cppc` / `kern.cppc_set` | RO/RW | CPPC 状态 / `reset|eco|office|balanced|full|min:max:epp|max=N|mhz=M` |
-| `kern.ecpl` / `kern.ecpl_set` | RO/RW | 功耗墙读 / `15–85|default|unlimited`（未启用） |
+| `kern.ecpl` / `kern.ecpl_set` | RO/RW | 功耗墙读 / `15–55|default|unlimited`（已启用，写 0x37/0x38） |
 | `kern.cpupower` | RO | 封装功率 W（RAPL） |
 | `kern.cpufreq` | RO | 估算频率 MHz（不可靠） |
 | `kern.ecdump0/1` | RO | EC `0x00–0xFF` 转储（诊断用，勿频繁） |
@@ -394,3 +394,45 @@ macOS 关机进 Windows 后，风扇不转（EC 手动位残留），只有 OMEN
 - 关机（S5）与重启（热复位）都覆盖；若重启进 Windows 异常，进 Windows 前改用关机；
 - 若 `sysctl kern.ecfan` 不存在：kext 没加载，`sudo bash tools/fanctl/install.sh rollback` 后重启；
 - 备份/恢复已改为只操作 `ESP/EFI`（不再 ditto 整个卷，避开 `.Spotlight-V100` 变动导致的失败）。
+
+---
+
+## 14. 2026-12-11～12 增量：App 3.x、功耗墙、EC 锁死
+
+### 14.1 功耗墙（已验证）
+
+- 寄存器：`0x37 OSPL` / `0x38 OSPT`，单位 1 W；写后立即生效；`0x39 OFPT` 读 0；`0x95 HPCM` 未使用。
+- 实测（8 线程 `yes`，频率上限 3.3 GHz，RAPL 读数）：
+
+| 写入 | 实测 |
+|---|---|
+| 25 W | 24.65 / 24.90 / 25.04 W |
+| 35 W | 34.89 / 35.36 / 35.76 W |
+| 45 W | 43.9–44.9 W |
+| 55 W | 47.3 W（负载本身到顶，不是墙） |
+
+- App：高级选项 → 功耗墙滑条 **15–55 W**，松手即写；每 2 s 从 `kern.ecpl` 回读同步，外部改过也会显示。
+- `cpuctl`：电源变化时 AC → **55 W**、电池 → **25 W**；只在变化时写，AC 下手动设的值不会被周期覆盖。
+- 恢复默认：`sudo sysctl kern.ecpl_set=default`（55 W）。
+
+### 14.2 CPUctl App 3.x
+
+- 菜单栏只显示温度；点击弹 **420 宽面板**：性能模式（自动/手动 + 频率滑条）、散热风扇（自动 / 温控曲线 / 手动拉条）、高级选项（EPP、功耗墙）、趋势图 / 环境自检 / 设置。
+- 曲线编辑器：内嵌 6 点阶梯，横轴 40–90 °C、纵轴 0–100%，保存到 `/Users/Shared/.fand-curve`；改完不重启，下一轮 2 s 生效。
+- 手动风扇：0–100%，进入手动时跟随当前实际转速，不套上次保存值；0% 需 kext 0.2.9（0.2.8 会钳到 30%）。
+- 设置弹窗里含运行信息（kext / 守护 / 曲线路径 / 刷新率）。
+- 细节：拖动滑条期间数字不被 2 s 刷新覆盖；EC 清位时手动模式最多每 10 s 重进一次。
+
+### 14.3 EC 手动状态机锁死（已缓解；重启钩子可复位）
+
+- **现象**：`ctrl=0x0e`、`srp1/2` 写入可读回，但 `fan1` 不跟随；`auto` / `0x62=0` / `0x34=0xFF` 也清不掉，风扇停在最后速度（常见 ~1880–1900）。
+- **最可能原因**：高频 `0x00 ↔ 0x0E` 重进（旧 App 每 2 s 重写、EC 又频繁自清位），EC 在中间态收到目标写入 [假设]；`0xFF` 哨兵被当成 25500 RPM 次之。
+- **恢复**：重启或彻底关机即可。2026-12-12 验证：0.2.9 + 重启钩子能清掉手动位，重启后手动/曲线恢复正常；若个别情况仍不跟随，再彻底关机。
+- **已做缓解**：kext 仅当 manual bit=0 时重进，且 1.5 s 冷却；App 在 EC 清位后最多每 10 s 重进一次；进入手动不再套上次值。
+- **未做**：完全不重进 + `0x63` 续期（`0x63` 语义未标定，待探）。
+
+### 14.4 已知差异
+
+- 曲线目标与 EC 自动值不一定相同：曲线用 EMA（τ≈20 s），EC 用自己的表；切换后短期转速会不同，不是故障。
+- 风扇上调快、下降慢：EC 自身减速斜率；软件目标已即时下发，大跨度降速约 20–60 s。
+- `kern.cpufreq` 仍是 APERF/MPERF 估算，不可靠；判断限频看 `kern.cppc max` + `kern.cpupower`。

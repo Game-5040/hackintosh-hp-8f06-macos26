@@ -5,7 +5,8 @@
 > 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
 > 风扇曲线与 CPU 频率上限基于 [@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）跑通，出处与致谢见第二十二节。
 > 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
-> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、无线 Sidecar 每 31 s 断（AWDL 链路问题，见第二十一节）。
+> 连续互通现在可用：AirDrop 双向、通用控制、连续互通相机、**无线 Sidecar 50–58 fps**（见第二十一节）；Watch 解锁仍不稳定。
+> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、Watch 解锁成功率不稳、无线相机特效第二次切换会冻结。
 
 ## 机器
 
@@ -38,8 +39,12 @@
 | USB 端口映射 | ✅ | `USBToolBox` + 手工修正的 `UTBMap`（9 个端口，内部 255） |
 | 内置麦克风 | ✅ | **自研**：`ACPCapture.kext`（ACP6x PDM DMA）+ `ACPMicPlugin.driver`（HAL 输入，含高通/AGC/门限） |
 | Siri / 听写 | ✅ | HAL 插件暴露 `'imic'` 数据源控件（Siri 只认这个，见第十节） |
-| 风扇曲线 | ✅ | 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.7（fork 修补）+ `fand` 守护：EC `0x62` 手动位 + `0x34/0x35` 目标转速（见第二十二节） |
-| CPU 频率上限 | ✅ | 同上 kext 写 AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf`：`76/115/135/226` ≈ 2.18/3.30/3.87 GHz/不限（见第二十二节） |
+| 风扇曲线 | ✅ | 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` **0.2.9**（fork：修 bug、0 RPM、EC 冷却、关机钩子）+ `fand`（2 s 轮询、曲线热更新）；App 3.x 可手动 0–100%（见第二十二节） |
+| CPU 频率上限 | ✅ | 同上 kext 写 AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf`：`76/115/135/226` ≈ 2.18/3.30/3.87 GHz/不限 |
+| CPU 功耗墙 | ✅ | EC `0x37 OSPL` / `0x38 OSPT`：25 W 实测 24.65–25.04、35 W 实测 34.89–35.76、45 W 实测 43.9–44.9；`cpuctl` 插电 55 W / 电池 25 W |
+| 无线 Sidecar | ✅ | `native420` 采集 + x264 threads=4：50–58 fps、`gap_max 44–70 ms`（见第二十一节） |
+| 通用控制（AP≠149） | ✅ | 31/32 dwell 留守本信道，ROC 25→10 次/s |
+| Watch 解锁 | ⚠️ | 信任/配对通过，多数止于 `AWDL info exchange failed (-6723)` |
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
 | 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
@@ -1519,9 +1524,9 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 
 **AWDL 的实现不是我们写的**：本体来自 KSLengYu 的 PR #17（`bbbeb1c`，基于 WTLWireless 0.15.5），后来整体换到作者自己的 `awdl-full-test` 分支（`9558b3b`）。本机做的是集成与排障：确认 ABI 并用 `ABI=25G332 ./build.sh` 构建（仓库没有 `abi/25G342`，守卫按 XNU 匹配）、把驱动注入进 OpenCore、补 BLE 侧两个补丁（`BtLeDlFix` / `BtRpaFix`），以及逐项验证下面的能力表。
 
-## 五个阶段（每个都是「先加计数器，再改代码」）
+## 八个阶段（每个都是「先加计数器，再改代码」）
 
-> 下表的 1–4 都落在 AWDL 代码里（上游 PR #17 与本地补丁混合，具体编号见 `docs/连续互通-AWDL改动记录.md`）；第 5 项根本不是驱动问题。
+> 下表的 1–4、7–8 落在 AWDL 与编码路径里（上游 PR #17 + 本地补丁，编号见 `docs/连续互通-AWDL改动记录.md`）；第 5 项是蓝牙栈、第 6 项是用户态垫片，两者都不改驱动。
 
 | 阶段 | 现象 | 真根因 | 修法 |
 |---|---|---|---|
@@ -1530,6 +1535,9 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 | 3 | 停泊期收不到数据 | RX 过滤（`snif 0/0`） | 打开 promisc |
 | 4 | 发现期偶发失败 | iPad 的 PSF 序列里 slot 8 会去信道 6 | 每 4 个 dwell 用 80–100 ms ROC 去 6（默认关，`mtkawdlch6=1` 打开） |
 | 5 | 反向发现（设备看不到 Mac） | 不是驱动，是 `bluetoothd` 的 BLE 广播栈不启动 | `BtLeDlFix` 补丁（当前 1.4.0） |
+| 6 | 连续互通相机不工作（`32033 / -536870186`） | AMD 上 `VCHardwareSettingsMac` 的 `canDoHEVC/isGVA/…` 全 0、`VCVideoRuleCollectionsRemoteCameraMac` 为 nil | `caps.dylib` 垫片把 5 个能力位改 1 并伪造 `usable/magic` |
+| 7 | 无线 Sidecar 每几秒整体冻结 ~1 s | `SidecarFix-Xe` 的 `cpu420` 路径在 2732×2048 下 `IOSurfaceLock` 平均 14 ms/帧，超 16.6 ms 预算 | `SIDECARFIX_MODE=native420`（WindowServer 直接出 420f）+ x264 threads=4 |
+| 8 | AP 不在 149 时 UC/Sidecar「一秒一卡」 | `awdlService()` 每个 dwell 都赴社交信道 149（作者 AP 在 149，所以他自己看不到） | 31/32 dwell 留守本信道，1 个做发现（ROC 25→10 次/s） |
 
 **最关键的一次误判**：把 BLE 广播问题当成驱动问题查了两天。实际 `CoreBluetooth` 假广告（只有名字 14 字节）也扫不到、`bluetoothd` 零报错 —— 说明帧没出蓝牙控制器，与 AWDL 代码无关。
 
@@ -1537,20 +1545,22 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 
 自研 fork 能把链路跑起来，但传输只有 ~100 KB/s；换到 `awdl-full-test` 后直接 30–45 MB/s（同一台 iPhone、同一个文件）。教训：**自研 fork 用来定位，日常用上游基线**。
 
-## 现状（2026-12-08）
+## 现状（2026-12-12）
 
 | 能力 | 状态 |
 |---|---|
 | AirDrop Mac→设备 | ✅ 30–45 MB/s |
 | AirDrop 设备→Mac | ✅ |
-| 通用控制 | ✅ |
-| 连续互通相机（无线/有线） | ✅ 出画面（无线特效只能切一次） |
-| 连续互通麦克风 | ✅ |
+| 通用控制 | ✅（AP≠149 补丁后不再一秒一卡） |
 | Sidecar 有线 | ✅（含特效、桌上视角） |
-| Sidecar 无线 | ❌ 每 31 s 断（iPad 主动 `Read EOF`） |
-| 桌上视角 | 有线 ✅ / 无线 ❌ |
-| Watch 解锁 | ✅（12-08 起，`BtRpaFix` + `BtLeDlFix` 之后） |
-| AirPlay 音频（iPhone→Mac） | ✅ 上游基线下可长播（~12 min，0 断流） |
+| Sidecar 无线 | ✅ 50–58 fps（`native420` + x264 threads=4，`gap_max` 44–70 ms） |
+| 连续互通相机 | ✅（`caps.dylib` 五能力位 + `usable/magic`） |
+| 相机特效 | 有线 ✅ / 无线 ⚠️ 第二次切换后冻结 |
+| 桌上视角 | 有线 ✅ / 无线 ❌ 黑屏 |
+| 连续互通麦克风 | ✅ |
+| Watch 解锁 | ⚠️ 不稳定（多数止于 `AWDL info exchange failed (-6723)`） |
+| AirPlay 音频（iPhone→Mac） | ✅ 长播 ~12 min 0 断流 |
+| Sidecar 期间 AirDrop | ❌ 预期（单射频时分，断开 Sidecar 即恢复） |
 
 ## 装机与验证
 
@@ -1570,13 +1580,26 @@ sudo bash wtl/awdl/install-btledlfix.sh install
 sudo bash wtl/awdl/install-awdl.sh rollback
 ```
 
+## 两个用户态垫片（不是驱动）
+
+AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个垫片：
+
+| 垫片 | 路径 | 作用 | 回退 |
+|---|---|---|---|
+| 相机能力位 | `~/Library/DSH/caps.dylib` | 把 `VCHardwareSettingsMac` 的 5 个能力位改 1 + 伪造 `usable/magic`，让 `AVCMediaStreamNegotiator` 不再以 `32033/-536870186` 失败 | `launchctl unsetenv DYLD_INSERT_LIBRARIES` + 卸载 `com.dsh.camera-caps` |
+| Xe 编码 | `/Library/GPUBundles/SidecarFixXe/libxevencvt.dylib` | `SIDECARFIX_MODE=native420`、`CRF15/30M`、`threads=4`，把采集从 `cpu420` 换成原生 420f | `launchctl setenv SIDECARFIX_MODE 420` |
+
+两者都由 `com.dsh.camera-caps` LaunchAgent 每 20 s 重新注入 `DYLD_INSERT_LIBRARIES`，所以重启或 `launchctl unsetenv` 后会在 20 s 内被它装回去 —— 这是有意的，避免一次误操作丢相机。
+
 判读要点：`awdl0` 在但 `Peers = none` → 发现层没通（先查信道与 peer 注册）；`DataTxs` 全是 `w18` → 单播被降级成广播；`MtkAwdlCh soc/tgt` 不一致 → 信道跟随没生效。
 
 ## 已知边界（不是「再调调」能解决的）
 
-- **无线周期性拆连**：Sidecar 31 s、连续互通相机 17–40 s 断，日志显示是 iPad 侧主动关连接；候选根因一致，未定位到具体帧。
-- **无线桌上视角黑屏**、**无线相机特效只能切一次**：大概率同一条。
-- ~~iPhone 5 GHz 个人热点~~：**已解决**——换含 PR #17 的 AWDL 构建后，5 GHz 热点可直接从菜单加入。旧版本的症状（`MtkNativeRejected` +64/+128、核心侧 `result=5` = `MTK_JOIN_AUTH_TIMEOUT`）保留在 `docs/连续互通攻关全过程` 与 issue 记录里。
+- **无线 Sidecar 50–58 fps**：2732×2048 下不到 60，轻微 judder；`x264 threads=8` 反而掉到 36–40 fps，已回退到 4。
+- **无线相机特效**第二次切换后冻结、**桌上视角**无线黑屏：与 Sidecar 同族的小控制包丢空口。
+- **Watch 解锁**依赖 AWDL info exchange（`-6723`），成功率不稳定，不作为交付项。
+- **单射频时分**：Sidecar/相机大流量期间 AirDrop 不可用属预期（真 Mac 多信道可共存，这套驱动做不到）。
+- ~~iPhone 5 GHz 个人热点~~：**已解决**——含 PR #17 的 AWDL 构建下，5 GHz 热点可直接从菜单加入。
 
 ---
 
@@ -1588,10 +1611,11 @@ sudo bash wtl/awdl/install-awdl.sh rollback
 
 原厂风扇曲线保守，重载时温度冲高、噪音大；本机 `FAN0` 是空壳（无 `_HID`/`_FST`），`AppleSMC` 也没有风扇键，所以最终走 **EC 直写**：
 
-1. **风扇**：EC 手动模式（`0x62 = 0x0E`）+ 目标转速（`0x34`/`0x35`），用户态 `fand` 按 CPU 温度调速，带 EMA 平滑、升降档确认、10 s 心跳租约、30 s 无心跳自动交还 EC、0 RPM 兜底；
+1. **风扇**：EC 手动模式（`0x62 = 0x0E`）+ 目标转速（`0x34`/`0x35`），用户态 `fand` 每 2 s 读温度调速（曲线改完下一轮即生效，无需重启），带 EMA 平滑、升降档确认、10 s 心跳租约、30 s 无心跳自动交还 EC、0 RPM 兜底；
 2. **CPU 频率上限**：AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf` 全核钳位，不改电压、不碰 P-State 表；
 3. **电源状态**：插拔 AC 1–10 s 内自动切「性能/节能」；
-4. **跨系统**：macOS 关机/重启时清 EC 手动位并复位 CPPC，进 Windows 后风扇恢复自动。
+4. **功耗墙**：EC `0x37 OSPL` / `0x38 OSPT` 实测可写（25/35/45 W 分别钳在 ±0.5 W），`cpuctl` 插电 55 W、电池 25 W，App 里滑条 15–55 W 松手即写；
+5. **跨系统**：macOS 关机/重启时清 EC 手动位并复位 CPPC，进 Windows 后风扇恢复自动。
 
 ## EC 寄存器（本机实测）
 
@@ -1623,10 +1647,10 @@ sudo bash wtl/awdl/install-awdl.sh rollback
 
 | 文件 | 形态 | 职责 |
 |---|---|---|
-| `ECFanPMIO.kext` 0.2.7 | C++ kext（61,104 B） | 只做 EC 原语：读写互斥、双读一致性、写后回读、`kern.ecfan*` / `kern.cppc*` / `kern.ecpl*`，以及关机钩子 |
-| `fand` | bash + LaunchDaemon | 每 5 s 读 `0x57`，按曲线写 `kern.ecfan_set`，10 s 心跳续租 |
-| `cpuctl` | bash + LaunchDaemon | 每 10 s 看电源/温度/模式文件，切 `kern.cppc_set`（AC→office、电池→eco、≥92 °C→thermal） |
-| `CPUctl.app` | Swift/AppKit（89,360 B） | 菜单栏：温度、RPM、功耗、当前档位、六档按钮、3 分钟功耗曲线、桌面小组件 |
+| `ECFanPMIO.kext` **0.2.9** | C++ kext | 只做 EC 原语：读写互斥、双读一致性、写后回读、`kern.ecfan*`（`0–100`）/ `kern.cppc*` / `kern.ecpl*`（`15–55`），以及关机钩子和 0 RPM 支持 |
+| `fand` | bash + LaunchDaemon | 每 **2 s** 读 `0x57`，按曲线写 `kern.ecfan_set`，10 s 心跳续租；曲线存 `/Users/Shared/.fand-curve`，改完热生效 |
+| `cpuctl` | bash + LaunchDaemon | 每 10 s 看电源/温度/模式文件，切 `kern.cppc_set`（AC→office、电池→eco、≥92 °C→thermal），并在电源变化时写功耗墙（AC 55 W / 电池 25 W） |
+| `CPUctl.app` **3.x** | Swift/AppKit | 菜单栏只显示温度；点击弹 420 宽面板：自动/手动、四档模式、风扇（自动/曲线/手动 0–100%）、高级（EPP/功耗墙）、趋势图/自检/设置；深浅色自适应 |
 
 策略留在用户态是刻意的：曲线可以随时改、崩了有租约兜底、kext 里不跑策略。
 
@@ -1650,10 +1674,15 @@ sudo bash wtl/awdl/install-awdl.sh rollback
 | 租约 | 单次心跳后停写，30 s 自动回 auto |
 | 重启自启 | `fand` / `cpuctl` / `CPUctl` 全部起来；电池 → eco 2.18 GHz，插 AC → office 3.30 GHz（≤ 10 s） |
 | 关机 | S5 与热复位都清手动位，进 Windows 风扇自动模式正常 |
+| 功耗墙 25 W | 实测 24.65 / 24.90 / 25.04 W |
+| 功耗墙 35 W | 实测 34.89 / 35.36 / 35.76 W |
+| 功耗墙 45 W | 实测 43.9–44.9 W（55 W 时负载本身到顶 47.3 W，不是墙） |
+| App 手动风扇 | 0–100%（0% 需 kext 0.2.9）；进入手动跟随当前转速，不套上次值 |
 
 ## 已知未做
 
-- **功耗墙 `0x37/0x38`**：本机只读为 0，macOS 未验证可写（上游在 Windows 用 PawnIO 验证过），**不启用**；
+- ~~功耗墙~~：2026-12-11 已实测可写并启用（见上表）；
+- **EC 手动状态机锁死**：`ctrl=0x0e`、目标可读回但风扇不跟随，`auto`/`0x62=0` 也清不掉；最可能是高频 `0x00↔0x0E` 重进时 EC 收到中间态写入。已缓解（仅 manual bit=0 时重进 + 1.5 s 冷却 + App 10 s 节流），重启或彻底关机可恢复；
 - **SMC 风扇键**：未实现，第三方风扇 App 看不到风扇；本方案不依赖它；
 - **`kern.cpufreq`**：APERF/MPERF 估算，读数不可靠，判断限频看 `kern.cppc max` + `kern.cpupower` + 温度；
 - **曲线仍偏保守**：85 °C 以上才拉 90%，重载可能到 85–90 °C，需要更安静/更凉可以自己改档。
