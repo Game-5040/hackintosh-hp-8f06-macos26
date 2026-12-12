@@ -6,7 +6,7 @@
 > 风扇曲线与 CPU 频率上限基于 [@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）跑通，出处与致谢见第二十二节。
 > 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
 > 连续互通现在可用：AirDrop 双向、通用控制、连续互通相机、**无线 Sidecar 50–58 fps**（见第二十一节）；Watch 解锁仍不稳定。
-> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、Watch 解锁成功率不稳、无线相机特效第二次切换会冻结。
+> 已知缺口：睡眠（无 S3）、部分图标残影（3.4.1 仍有）、Watch 解锁成功率不稳。
 
 ## 机器
 
@@ -44,6 +44,7 @@
 | CPU 功耗墙 | ✅ | EC `0x37 OSPL` / `0x38 OSPT`：25 W 实测 24.65–25.04、35 W 实测 34.89–35.76、45 W 实测 43.9–44.9；`cpuctl` 插电 55 W / 电池 25 W |
 | 无线 Sidecar | ✅ | `native420` 采集 + x264 threads=4：50–58 fps、`gap_max 44–70 ms`（见第二十一节） |
 | 通用控制（AP≠149） | ✅ | 31/32 dwell 留守本信道，ROC 25→10 次/s |
+| 相机特效 / 桌上视角 | ✅ | 12-12 复测：无线特效可连续切换、无线桌上视角有画面（`caps-only` 垫片） |
 | Watch 解锁 | ⚠️ | 信任/配对通过，多数止于 `AWDL info exchange failed (-6723)` |
 | 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
 | 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
@@ -1535,7 +1536,7 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 | 3 | 停泊期收不到数据 | RX 过滤（`snif 0/0`） | 打开 promisc |
 | 4 | 发现期偶发失败 | iPad 的 PSF 序列里 slot 8 会去信道 6 | 每 4 个 dwell 用 80–100 ms ROC 去 6（默认关，`mtkawdlch6=1` 打开） |
 | 5 | 反向发现（设备看不到 Mac） | 不是驱动，是 `bluetoothd` 的 BLE 广播栈不启动 | `BtLeDlFix` 补丁（当前 1.4.0） |
-| 6 | 连续互通相机不工作（`32033 / -536870186`） | AMD 上 `VCHardwareSettingsMac` 的 `canDoHEVC/isGVA/…` 全 0、`VCVideoRuleCollectionsRemoteCameraMac` 为 nil | `caps.dylib` 垫片把 5 个能力位改 1 并伪造 `usable/magic` |
+| 6 | 连续互通相机不工作（`32033 / -536870186`） | AMD 上 `VCHardwareSettingsMac` 的 `canDoHEVC/isGVA/…` 全 0、`VCVideoRuleCollectionsRemoteCameraMac` 为 nil | `caps.dylib` 只改 5 个能力位（**不**伪造 `usable/magic`——伪造会在第二次切换时冻结） |
 | 7 | 无线 Sidecar 每几秒整体冻结 ~1 s | `SidecarFix-Xe` 的 `cpu420` 路径在 2732×2048 下 `IOSurfaceLock` 平均 14 ms/帧，超 16.6 ms 预算 | `SIDECARFIX_MODE=native420`（WindowServer 直接出 420f）+ x264 threads=4 |
 | 8 | AP 不在 149 时 UC/Sidecar「一秒一卡」 | `awdlService()` 每个 dwell 都赴社交信道 149（作者 AP 在 149，所以他自己看不到） | 31/32 dwell 留守本信道，1 个做发现（ROC 25→10 次/s） |
 
@@ -1555,8 +1556,8 @@ log show --last 2m | grep -i awdl    # Failed to match cached interface (role=aw
 | Sidecar 有线 | ✅（含特效、桌上视角） |
 | Sidecar 无线 | ✅ 50–58 fps（`native420` + x264 threads=4，`gap_max` 44–70 ms） |
 | 连续互通相机 | ✅（`caps.dylib` 五能力位 + `usable/magic`） |
-| 相机特效 | 有线 ✅ / 无线 ⚠️ 第二次切换后冻结 |
-| 桌上视角 | 有线 ✅ / 无线 ❌ 黑屏 |
+| 相机特效 | ✅ 有线 / 无线都可连续切换 |
+| 桌上视角 | ✅ 有线 / 无线都有画面 |
 | 连续互通麦克风 | ✅ |
 | Watch 解锁 | ⚠️ 不稳定（多数止于 `AWDL info exchange failed (-6723)`） |
 | AirPlay 音频（iPhone→Mac） | ✅ 长播 ~12 min 0 断流 |
@@ -1586,7 +1587,7 @@ AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个�
 
 | 垫片 | 路径 | 作用 | 回退 |
 |---|---|---|---|
-| 相机能力位 | `~/Library/DSH/caps.dylib` | 把 `VCHardwareSettingsMac` 的 5 个能力位改 1 + 伪造 `usable/magic`，让 `AVCMediaStreamNegotiator` 不再以 `32033/-536870186` 失败 | `launchctl unsetenv DYLD_INSERT_LIBRARIES` + 卸载 `com.dsh.camera-caps` |
+| 相机能力位 | `~/Library/DSH/caps.dylib` | 只把 `VCHardwareSettingsMac` 的 5 个能力位改 1，让 `AVCMediaStreamNegotiator` 不再以 `32033/-536870186` 失败；**不要**再伪造 `usable/magic`（12-09 起改成 caps-only） | `launchctl unsetenv DYLD_INSERT_LIBRARIES` + 卸载 `com.dsh.camera-caps` |
 | Xe 编码 | `/Library/GPUBundles/SidecarFixXe/libxevencvt.dylib` | `SIDECARFIX_MODE=native420`、`CRF15/30M`、`threads=4`，把采集从 `cpu420` 换成原生 420f | `launchctl setenv SIDECARFIX_MODE 420` |
 
 两者都由 `com.dsh.camera-caps` LaunchAgent 每 20 s 重新注入 `DYLD_INSERT_LIBRARIES`，所以重启或 `launchctl unsetenv` 后会在 20 s 内被它装回去 —— 这是有意的，避免一次误操作丢相机。
@@ -1596,7 +1597,6 @@ AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个�
 ## 已知边界（不是「再调调」能解决的）
 
 - **无线 Sidecar 50–58 fps**：2732×2048 下不到 60，轻微 judder；`x264 threads=8` 反而掉到 36–40 fps，已回退到 4。
-- **无线相机特效**第二次切换后冻结、**桌上视角**无线黑屏：与 Sidecar 同族的小控制包丢空口。
 - **Watch 解锁**依赖 AWDL info exchange（`-6723`），成功率不稳定，不作为交付项。
 - **单射频时分**：Sidecar/相机大流量期间 AirDrop 不可用属预期（真 Mac 多信道可共存，这套驱动做不到）。
 - ~~iPhone 5 GHz 个人热点~~：**已解决**——含 PR #17 的 AWDL 构建下，5 GHz 热点可直接从菜单加入。
@@ -1724,7 +1724,8 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 - [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.4.1 未修；上报材料已备
 - [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
 - [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
-- [x] AirDrop / AWDL：自建驱动已可用（见第二十一节）；剩无线 Sidecar 31 s 断与桌上视角黑屏
+- [x] AirDrop / AWDL：上游 PR #17 基线下全部可用（AirDrop 双向、通用控制、相机、无线 Sidecar 50–58 fps、相机特效、无线桌上视角），见第二十一节
+- [ ] Watch 解锁：信任/配对已过，多数止于 `AWDL info exchange failed (-6723)`，成功率不稳
 - [ ] 触控板跟手：AMD GPIO 中断模式跑不通（多次改动均卡死在启动末尾），目前靠 230 Hz 轮询；两段式轮询的代码已写好但手工链接的二进制过不了 `IOHIDDevice`，需要先装完整 Xcode（见第十九节「重编 `VoodooI2CHID` 的尝试」）
 
 ---
