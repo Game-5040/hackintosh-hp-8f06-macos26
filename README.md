@@ -10,6 +10,7 @@
 >   - 关机变重启修复（xHCI PME + D3hot）：[Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 >   - 连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热）：[Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps)
 >   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
+>   - AMD 触控板 GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳（146 Hz 零丢帧）：[Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)
 > - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 在 RTX 5070 12 GB 上的页表 12.4× 慢（致 HiDPI 动画掉帧）与玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
 
 ## 机器基线
@@ -43,7 +44,7 @@
 | 音频输出 | ✅ | `AppleALC` 1.9.9 + `SimpleHDA` 1.0.0 + layout 11；NullMoth `NMXAudio` 同步接管 ALC245 输出 |
 | 内置麦克风 / Siri / 听写 | ✅ | 自研 [`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos)（`ACPCapture.kext` + `ACPMicPlugin.driver`，暴露 `'imic'` 控件过 Siri 门槛，见[第十节](#十内置麦克风与-siri自研-acp6x-pdm-驱动)） |
 | USB 端口映射 | ✅ | `USBToolBox` + 手工修正 `UTBMap`（9 端口，内部端口 255，见[第十一节](#十一usb-端口映射)） |
-| 触控板 | ⚠️ | `-vi2c-force-polling`（230 Hz 轮询可用；AMD GPIO 中断模式仍卡启动，见[第十二节](#十二触控板为什么目前保持-230-hz-轮询)） |
+| 触控板 | ✅ | 自编 [`voodooi2chid-amd-gpiopoll`](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（`vi2cgp=1`）：AMD GPIO pin 8 电平门控 1 ms 轮询 + 硬件 `Scan Time` 时间戳，**146.3 Hz / 0 丢帧 / 主机抖动降 17.6×**（见[第十二节](#十二触控板从盲轮询丢帧到-146-hz-零丢帧gpio-电平门控与-scan-time)） |
 | 电池 / 充电状态 / CPU 名称 | ✅ | `SSDT-AC`（26 上实时更新）+ `RestrictEvents`（`AMD Ryzen 9 9955HX`） |
 | 关机断电 | ✅ | 自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos)（PM 树 `systemWillShutdown` 清 xHCI PME + D3hot，见[第十四节](#十四关机变重启自研-s5usbkillkext)） |
 | 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 基于上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.9 + `fand`/`cpuctl` + `CPUctl.app` 3.x（EC `0x37/0x38` 功耗墙 15–55 W 实测精准生效，见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
@@ -70,7 +71,7 @@
   - [九、音频输出：macOS 26 移除 AppleHDA 后的方案](#九音频输出macos-26-移除-applehda-后的方案)
   - [十、内置麦克风与 Siri：自研 ACP6x PDM 驱动](#十内置麦克风与-siri自研-acp6x-pdm-驱动)
   - [十一、USB 端口映射](#十一usb-端口映射)
-  - [十二、触控板：为什么目前保持 230 Hz 轮询](#十二触控板为什么目前保持-230-hz-轮询)
+  - [十二、触控板：从盲轮询丢帧到 146 Hz 零丢帧（GPIO 电平门控与 Scan Time）](#十二触控板从盲轮询丢帧到-146-hz-零丢帧gpio-电平门控与-scan-time)
   - [十三、电池状态与关于本机 CPU 名称](#十三电池状态与关于本机-cpu-名称)
   - [十四、关机变重启：自研 `S5UsbKill.kext`](#十四关机变重启自研-s5usbkillkext)
   - [十五、风扇曲线、CPU 频率上限与 EC 功耗墙](#十五风扇曲线cpu-频率上限与-ec-功耗墙)
@@ -1026,7 +1027,7 @@ python3 usb-test.py --map    # 打印映射表
 
 ---
 
-# 十二、触控板：为什么目前保持 230 Hz 轮询
+# 十二、触控板：从盲轮询丢帧到 146 Hz 零丢帧（GPIO 电平门控与 Scan Time）
 
 ## 症状
 
@@ -1119,11 +1120,45 @@ NVRM-xnu: bar1: placing BAR1 8192 MB 0xfc0000000, BAR3 32 MB ..., root port wind
 
 结论：`probe` 和 `start` 都过了、苹果的 `IOHIDDevice` 却拒绝，差异在 `-lcc_kext` / `kextsymboltool` 那套苹果私有链接流程。本机只有 Command Line Tools（`xcrun --find kextsymboltool` 不存在、SDK 里没有 `libcc_kext.a`），手工凑出来的二进制在 `IOHIDDevice` 这一层就是不稳。要做这件事的前提是先装完整 Xcode，用 `xcodebuild` 出二进制，再拿同样的探针标记做对照。
 
-## 现状
+## 2026-12-14 突破：P0 量化根因 → P1 GPIO 电平门控 + P2 Scan Time 时间戳（已解决）
 
-- 保持 `-vi2c-force-polling`：230 Hz 轮询，能用，不跟手。
-- 要真正解决，需要**同时重编 `VoodooI2C`**：中断回调只记事件、把 I2C 传输交给独立线程并加 1 秒超时，连续超时自动退回轮询。工作量约半天到一天，每次验证都要冒一次卡死风险。
-- 最省事的替代：**Magic Trackpad 2**（蓝牙 HID，原生手势与压感；本机蓝牙栈能认标准 HID，DualSense 手柄是活证据）。
+完整源码、补丁、预编译产物与测速工具已独立开源至 [**Game-5040/voodooi2chid-amd-gpiopoll**](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（GPL-3.0）。
+
+### 1. P0 量化推翻「230 Hz 轮询太慢」的旧假设
+
+用用户态工具同时抓 `MultitouchSupport` 回调与原始 HID Report ID 3（单指匀速画圈 10 秒）后，发现真实根因完全不是轮询频率低：
+
+- **硬件原生并不慢**：`SYNA3533` 的 `ReportDescriptor` 里自带 100 µs 精度硬件 `Scan Time`（`0x0D/0x56`），原生扫描周期 **6.80 ms（147.1 Hz）**。
+- **官方 2.9.1 盲轮询丢掉 51.4% 的硬件帧**：每 ~4.72 ms 在无数据时盲发一次 64 字节 I2C 读（占总线 ~1.5 ms），`478 / 930` 个间隔里硬件 `Scan Time` 跳 `13.6–13.8 ms`（整整丢掉 1 帧）、到达间隔跳 `14.16 ms`（3 拍轮询），有效帧率被腰斩到 **95.3 Hz**（局部连跳 `14/15/14 ms` ≈ 69 Hz）。盲读的 STOP 条件会撞毁/清掉从设备正在准备的下一帧，这也解释了为什么此前把轮询调快反而更卡。
+- **3 倍时间戳抖动**：`VoodooI2C` 用到达时刻打时间戳，相邻帧 Δt 在 `4.0–15.0 ms` 间跳变（`SD = 4.25 ms`），导致 macOS 指针加速曲线估算速度跳变 2–4×。
+
+### 2. 绕开 IRQ 7：借中断引脚电平，走轮询外壳（P1 + P2）
+
+早前的只读探针已证实 AMD GPIO pin 8 的物理电平完全正常。既然注册 IRQ 7 进 macOS/IOAPIC 必卡死，我们**保留 `-vi2c-force-polling`（不注册任何中断）**，在 `VoodooI2CHID` 中加入两项改动（通过 boot-arg `vi2cgp=1` 开关，默认关闭）：
+
+- **P1（GPIO pin 8 电平门控轮询）**：`ready_for_input` 后只读映射 `0xFED81500`（`0x400` 字节）；活跃期每 **1 ms**（空闲 >1.5 s 降为 **5 ms**）花 ~1 µs 读一次 pin 8 bit 16（ActiveLow）。高电平时 **0 次 I2C 读**直接返回；低电平时按规范整包读取 64 字节（最多连读 4 次直到回高）并去掉 `IOSleep(1)`。遇 `0xFFFFFFFF` 或连续 100 次低电平读空自动退回原版盲轮询。
+- **P2（硬件 `Scan Time` 时间戳重建）**：在 `VoodooI2CMultitouchHIDEventDriver` 解析 `0x0D/0x56`，于 `forwardReport()` 前按硬件 Δt 重建单调无漂移的 `AbsoluteTime`。
+
+### 3. 扫清上次重编失败的两个隐藏 ABI 坑
+
+装上完整 Xcode 26.5 后，反汇编比对官方 2.9.1 二进制，额外定位并修复了此前重编失败的两处根因：
+
+1. **结构体 ABI 错配**：旧源码树来自 `master`，`VoodooI2CMultitouchEvent` 含 `external_buttons` 共 24 字节（栈传参），而官方 `VoodooI2C 2.9.1` 为 16 字节（`%esi`/`%rdx` 寄存器传参），已对齐回 16 字节。
+2. **vtable 目标版本**：必须指定 `MACOSX_DEPLOYMENT_TARGET=10.12` + `MacKernelSDK` 编译，避免引入 macOS 11+ `IOHIDDevice` `IORPC` 槽位差异。
+
+### 4. 实机前后对照（10 s 单指匀速画圈）
+
+| 指标 | 优化前（官方 2.9.1 盲轮询） | 优化后（**`vi2cgp=1` P1+P2**） | 改善 |
+|---|---:|---:|---|
+| 10 秒有效帧数 | 931 帧 | **1,446 帧** | **+55.3%** |
+| 有效帧率 | 95.3 Hz（局部 69 Hz） | **146.3 Hz**（吃满 147.1 Hz） | **+53.5%** |
+| 硬件丢帧（`ScanTime > 12 ms`） | 478 / 930（**51.4%**） | **0 / 1,445（0.00%）** | **彻底清零** |
+| 硬件 `ScanTime Δt` | 6.80–13.80 ms（SD 3.43） | **6.70–6.80 ms（SD 0.02）** | 满血无丢帧 |
+| 主机到达 `Δt` | 4.70–14.79 ms（SD 4.23） | **5.84–7.87 ms（SD 0.24）** | **抖动降 17.6×** |
+| 驱动 TS `Δt`（MT2 1 ms 刻度） | 4.0–15.0 ms（SD 4.25，P50 14.0） | **6.0–9.0 ms（SD 0.48，P50/P95 7.0）** | **抖动降 8.9×** |
+| `> 12 ms` 卡顿次数 | 478 次 | **0 次** | **100% 消除** |
+
+开机运行实测 `VI2CGpioPoll = active+scantime`、`emptyLow = 0`（零空读）、`VI2CScanTimeTS = on`，跟手度与原生触控板无异，且全程零中断风暴风险。
 
 ---
 
@@ -1470,11 +1505,12 @@ macOS 需要传统 S3 才能睡眠，无解。
 | `S5UsbKill.kext` | 1.0 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) |
 | `ECFanPMIO.kext` + `fand`/`cpuctl`/`CPUctl.app` | 0.2.9 / 3.x | Fork of [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
 | `caps.dylib` / `sidecar-fit` | v1.1 / v1.0 | [continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps) · [sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos) |
+| `VoodooI2CHID`（P1+P2） | 2.9.1-gp | [Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll) |
 
 ## 2. boot-args（现行配置）
 
 ```text
-debug=0x100 keepsyms=1 -amfipassbeta -vi2c-force-polling revpatch=sbvmm,cpuname
+debug=0x100 keepsyms=1 -amfipassbeta -vi2c-force-polling vi2cgp=1 revpatch=sbvmm,cpuname
 nvfb=1 nvaccel=1 nvfbheads=4 gfxrst=4 nvrmacpibl=1
 mtkfe=native mtknativeif=1 mtkawdl=1
 nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1 revcpu=1
@@ -1488,7 +1524,7 @@ nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1 revcpu=1
 | `gfxrst=4` | 关闭 WhateverGreen 启动画面拷贝（防登录 panic） |
 | `-amfipassbeta`（配合 `AMFIPass.kext`） | 放宽 AMFI，允许第三方 kext 与用户态垫片加载 |
 | `mtkfe=native mtknativeif=1 mtkawdl=1` | MT7925 原生 Wi-Fi 前端 + AWDL |
-| `-vi2c-force-polling` | 触控板 230 Hz 轮询（规避 AMD GPIO 中断卡死） |
+| `-vi2c-force-polling vi2cgp=1` | 触控板保持定时器模式（规避 IRQ 7 卡死）+ 开启 AMD GPIO pin 8 电平门控与 `Scan Time` 时间戳（146 Hz 零丢帧） |
 | `revpatch=sbvmm,cpuname` + `revcpu=1` | RestrictEvents 自定义 CPU 品牌名 |
 
 > 跑码 `-v` 平时不开，可用 [`tools/boot-verbose/boot-verbose.sh`](tools/boot-verbose/boot-verbose.sh) 随时切换。`/Library/GPUBundles/nvmtl/nvrm610.conf` 仅保留原厂 5 行 + `NVMTL_NVENCVT=1`。
@@ -1579,6 +1615,7 @@ done
 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) | 原创关机断电修复 kext（xHCI PME + D3hot） |
 | [Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps) | 原创连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热） |
 | [Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos) | 原创随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护 |
+| [Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll) | 基于 VoodooI2CHID 的 AMD GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳驱动（146 Hz 零丢帧，GPL-3.0） |
 | [NevetScar/acp6x-omen-dkms](https://github.com/NevetScar/acp6x-omen-dkms) · [LatSOFAudio](https://github.com/shubhambanekar/LatSOFAudio) · [CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) | Linux ACP6x 寄存器蓝本与 macOS HAL `'imic'` Siri 门槛参考 |
 
 ---
@@ -1593,10 +1630,10 @@ done
 - [x] 风扇曲线、CPPC 限频与 EC 功耗墙（15–55 W）：基于上游 Zfan 已上线并实测验收
 - [x] 连续互通全家桶与硬件 NVENC 随航：纯净上游 `awdl-full-test` + NullMoth 3.4.1 NVENC 420（60 fps）+ 白名单 [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) + 原创 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos)（全屏/边栏/触控栏/Pencil 全通）
 - [x] 240 Hz 全档位 HiDPI 解锁（`nvfbhidpi=1 nvfbdsr=1` + Display Override）
+- [x] 触控板 146 Hz 零丢帧跟手修复：[`voodooi2chid-amd-gpiopoll`](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（AMD GPIO pin 8 电平门控 + 硬件 `Scan Time` 时间戳，丢帧 51.4%→0%、主机抖动降 17.6×）
 - [ ] **等待 NullMoth 上游修复 RTX 5070 12 GB 页表 12.4× 慢 Bug**（已整理对照复现报告 [docs/issue-5070-12gb-vaspace-12x.md](docs/issue-5070-12gb-vaspace-12x.md)）
 - [ ] **等待 NullMoth 上游修复玻璃图标残影**（3.4.1 仍复现）
 - [ ] 关注 AMD `1002:13C0`（`gfx1036`）核显社区进展（NullMoth `RDNA2iGPU` / `Cobalt64`）
-- [ ] 触控板跟手优化（需完整 Xcode 重编 `VoodooI2C` / `VoodooI2CHID`）
 - [ ] 麦克风进阶：双麦阵列波束成形/更稳的底噪估计
 
 ## 许可与免责
