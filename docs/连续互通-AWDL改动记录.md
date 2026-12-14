@@ -760,3 +760,41 @@ supports1080pEncoding        = 0
 | 蓝牙修复回退 | `sudo bash wtl/awdl/install-btledlfix.sh rollback` / `enable-btrpa.sh disable` |
 | 卡顿抓栈 | `sudo bash wtl/awdl/sample-sidecar.sh` |
 | 状态总览 | `bash wtl/awdl/acceptance.sh` |
+
+## 28. 2026-12-14 架构升级：撤除 31/32、切换 NullMoth 3.4.1 NVENC 420 与自动满屏（现行方案）
+
+> 本节取代 §25（`31/32` 补丁）与 §26–§27.2（`SidecarFix-Xe` CPU x264 方案），作为当前推荐生产配置。
+
+### 28.1 为什么要替换 12-12 方案（`[已验证]`）
+1. **撤除 `31/32` 补丁**：校园网漫游到 **DFS 信道 52**（苹果设备绝不把 DFS 信道放进 AWDL）后，`31/32` 在发现/空闲期每 31 个 dwell（~5 s）钉死 ch 52，导致 `MtkAwdlBa` **88% 重排超时（130/148）**、`held=42785`、`SidecarRelay` 每 30–60 s `Device Lost`、iPhone AirDrop 等待极长甚至失败。改回纯净上游 `05331d4` + `53911c3` + `awdlDataRxBaToMs=36` 后，`MtkAwdlSync` 命中率 **99.23%**，BA 超时率降至 **6.7%**。
+2. **用 NullMoth 3.4.1 原生 NVENC 420 替代 CPU x264**：
+   - 3.4.1 内置 Blackwell NVENC，注册 ID 为 `com.nvmtl.videoencoder.hevc.nvenc`（原 `SidecarFix-NV` 硬编码 `org.nvenc.videoencoder.hevc` 会 `-12908`）。
+   - `2732×2048` 微基准：`420f` 硬件 HEVC 仅 **`4.5–5.3 ms/帧`**（跳过 CPU 转换与 `IOSurfaceLock` 14 ms 显存回读）；`444f` 为 `55–75 ms/帧` + 4.9 s 首帧初始化（不可用）。
+   - 实机无线 Sidecar：`VCPEnc (2732×2048, HEVC)` **`Enc_time = 5.9–7.9 ms`**、`PreProc = 0.00 ms`、`drop_fps = 0`、`RemoteBWE = 60001 kbps`、`PLR = 0.00%`，流畅且不断联，不再吃 300%+ CPU。
+3. **清理全局注入与自动 4:3 满屏**：
+   - `wtl/awdl/continuity-camera/src/caps.m` 增加 `getprogname()` 白名单（仅 `ContinuityCaptureAgent` / `avconferenced` / `SidecarDisplayAgent` 生效）+ Metal 同步预热；全局 `DYLD_INSERT_LIBRARIES` 移除 `libxevencvt.dylib`。
+   - 新增 `wtl/awdl/sidecar-fit`（`sidecar-fit.swift`），由守卫每 20 s 自动将扩展模式 Sidecar 虚拟屏永久设为 iPad Pro 原生 4:3 HiDPI（`1366×1024 @ 2x = 2732×2048`），消除 16:9/16:10 黑边。
+
+### 28.2 现行装机配置与一键运维
+
+- **驱动**：`WTLWireless.kext`（纯净上游 `awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`，core `e5824eea…` / UUID `20DFAB74`，native `7b0c5de3…`，bt `670632a2…`）。
+- **显卡与随航**：NullMoth 3.4.1 + `/Library/GPUBundles/nvmtl/nvrm610.conf`（原厂 5 行 + `NVMTL_NVENCVT=1`）+ 升级版 `SidecarFix-NV`（`SIDECARFIX_MODE=420`）+ `debug.nvaccel_pageoff_unlocked_wait=1`。
+- **用户态守卫**：`~/Library/DSH/caps.dylib`（白名单版）+ `~/Library/DSH/sidecar-fit` + `~/Library/DSH/camera-caps-guard.sh`（`DYLD_INSERT_LIBRARIES` 仅含 `caps.dylib`）。
+- **一体化脚本**：`wtl/awdl/fix-continuity.sh`
+  - 查看状态：`bash wtl/awdl/fix-continuity.sh status`
+  - 一键安装：`sudo bash wtl/awdl/fix-continuity.sh install`
+  - 零重启切换编码器：`sudo bash wtl/awdl/fix-continuity.sh switch-xe` / `switch-nv`
+  - 完整回滚：`sudo bash wtl/awdl/fix-continuity.sh rollback`
+
+### 28.3 跨信道使用提示（`[已验证]`）
+多 AP 校园网下，若 Mac 与 iPad 在 `ch 149` 而 iPhone 漫游到其他 5 GHz 信道（如 `ch 157`，空闲仅 2/16 槽在 149），iPhone 隔空投送等待会偏长、连续互通相机有轻微抖动（`Lost=0`，`VRTCP Jitter 1575–5417`）。在 iPhone 控制中心**断开当前 Wi-Fi 关联（保持 Wi-Fi 开关开启）**后发送明显变快，已实测验证。
+
+## 29. 2026-12-14 随航触控栏/边栏自愈守护（`sidecar-fit-macos`）
+
+- **问题**：开启「显示触控栏」时 `WindowServer` 将虚拟屏 `0x3f0041` 回退至 `2560×1440 @ 1x`（上下黑边）；开启「显示边栏」时 `WindowServer` 卡在 `1x1 bounds` 且不发 `CGXDisplaysDidReconfigure`，导致 `SidecarDisplayAgent` 永远停在 `Begin Virtual Display Fade` 模糊状态。
+- **方案**：升级 `wtl/awdl/sidecar-fit.swift` 为无界面 AppKit 常驻守护（LaunchAgent `com.dsh.sidecar-fit`，`--watch`），并独立开源至 [Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)（MIT）：
+  - 按 Apple 虚拟屏真实硬件 ID（`vendor=0x6161706c 'aapl'`、`model=0x69506164 'iPad'`）识别；
+  - 动态选取虚拟屏当前布局的最大面积 HiDPI 模式（自动覆盖全屏 `1366×1024@2x`、边栏 `1302×1024@2x`、触控栏 `1366×946@2x`、边栏+触控栏 `1288×946@2x` 及任意 iPad）；
+  - 通过 `NSApplication.shared (.prohibited)` 主线程事件循环泵送 SkyLight 端口（消除 `kCGSDisplayWillReconfigure` 250 ms 超时和模式缓存锁死），叠加 1 s `bounds < 100×100` 看门狗解除 `1x1` 模糊死锁；
+  - 集成进 `wtl/awdl/fix-continuity.sh` 的零 `sudo`、零重启命令：`bash wtl/awdl/fix-continuity.sh fit-install` / `fit-rollback`。
+- **验收（`[已验证]`）**：`~/Library/DSH/sidecar-fit.log` 连续 5 次切换全部 1 秒内命中恢复，`WindowServer` 零超时，全屏/边栏/触控栏/Apple Pencil 均正常。

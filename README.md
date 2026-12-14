@@ -1,59 +1,91 @@
-# HP 笔记本（Ryzen 9 9955HX + RTX 5070）黑苹果 macOS 26 Tahoe 实战记录
+# HP OMEN 16（8F06 · Ryzen 9 9955HX + RTX 5070）黑苹果 macOS 26 Tahoe 实战记录
 
-> 在 HP 8F06 上**全新安装** macOS 26，让显示、亮度、Wi-Fi、蓝牙、音频输出、**内置麦克风**、**Siri**、电池、USB、三系统引导全部可用。
-> 当前系统：**macOS 26.7.3（25G342）**，驱动 NVIDIA **3.4.1** + **WTLWireless 0.15.5**（Wi-Fi 与蓝牙同一个包）+ BlueToolFixup 2.7.2 / LegionBtFix **0.3.0**。
-> 内置麦克风不是"找到个驱动装上"，而是**自己写的**：kext（`ACPCapture`，ACP6x PDM DMA）+ HAL 插件（`ACPMicPlugin`，用户态 DSP）。独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>。
-> 风扇曲线与 CPU 频率上限基于 [@xiaoyizpast](https://github.com/xiaoyizpast) 的 [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）跑通，出处与致谢见第二十二节。
-> 风扇曲线与 CPU 频率上限也跑通了：`ECFanPMIO.kext`（上游 Zfan fork）+ `fand`/`cpuctl` 守护 + 菜单栏 `CPUctl.app`（见第二十二节）。
-> 连续互通全部可用：AirDrop 双向、通用控制、连续互通相机（含特效）、有线/无线 Sidecar（无线 **50–58 fps**）、无线桌上视角、Apple Watch 解锁（见第二十一节）。
-> 已知缺口：睡眠（无 S3，FADT 只有 Modern Standby）、部分图标残影（NVIDIA 3.4.1 仍有）。
+> **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
+> **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
+>
+> - **当前系统与驱动基线（2026-12-14）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1** · `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
+> - **本机原创独立开源组件**：
+>   - 内置麦克风与 Siri（ACP6x PDM DMA kext + HAL DSP 插件）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
+>   - Blackwell GPU 温度读取（SMC `TG0D`/`TG0P`）：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)
+>   - 关机变重启修复（xHCI PME + D3hot）：[Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
+>   - 连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热）：[Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps)
+>   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
+> - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 在 RTX 5070 12 GB 上的页表 12.4× 慢（致 HiDPI 动画掉帧）与玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
 
-## 机器
+## 机器基线
 
 | 项目 | 值 |
 |---|---|
-| 机型 | **HP OMEN 16-ap1xxx**（主板 ID `8F06`，ACP 的 `compatible` 报 `pci103c,8f06`） |
+| 机型 | **HP OMEN 16-ap1xxx**（主板 ID `8F06`，ACP `compatible` 报 `pci103c,8f06`） |
 | CPU | AMD Ryzen 9 9955HX 16-Core（Zen 5, Fire Range） |
-| 显卡 | NVIDIA GeForce RTX 5070 Laptop GPU 12 GB（device id `0x2D18`） |
-| 屏幕 | 2560 × 1600 |
-| 网卡 | MediaTek MT7925（Wi-Fi PCI `14C3:7925`，蓝牙 USB `0E8D:8C38`，ACP `1022:15E2` rev `0x62`） |
+| 独立显卡 | NVIDIA GeForce RTX 5070 Laptop GPU 12 GB（`10DE:2D18`，GB206，PCIe Gen4 ×8） |
+| 集成核显 | AMD `1002:13C0` rev `0xd8`（`gfx1036` / 2 CU / DCN 3.1.5，无可用驱动） |
+| 屏幕 | 2560 × 1600 @ 240 Hz（eDP） |
+| 网卡 / 蓝牙 | MediaTek MT7925（Wi-Fi PCI `14C3:7925`，蓝牙 USB `0E8D:8C38`，ACP `1022:15E2` rev `0x62`） |
 | 声卡 | Realtek ALC245（HDA `0x10EC0245`） |
-| 系统 | macOS 26.7.3 (25G342) / Darwin 25.6.0 |
-| SMBIOS | MacBookPro16,2 |
-| 引导 | OpenCore **1.0.8 官方 RELEASE**（已替换 1401 的 DEBUG 构建） |
+| 系统 / SMBIOS | macOS **26.7.3 (25G342)** / Darwin 25.6.0 · `MacBookPro16,2` |
+| 引导 | OpenCore **1.0.8 官方 RELEASE** |
 
-## 结果总览
+## 结果总览（2026-12-14 实测）
 
 | 功能 | 状态 | 方案 |
 |---|---|---|
-| 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.4.1** |
-| GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见第二节） |
-| 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon 记住亮度（PR #312 在本机未生效） |
-| HiDPI 缩放 | ⚠️ | `nvfbhidpi=1` + 驱动的「看起来像」尺寸；非整倍 HiDPI 未暴露，只能整倍 2×（1280×800） |
-| Wi-Fi | ✅ | watchthelight **`WTLWireless` 0.15.5**（核心 + 原生前端 + 蓝牙固件三合一）+ **含 AWDL 的构建** |
-| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` **0.3.0** + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
-| 音频输出 | ✅ | `AppleALC` 1.9.9 + **`SimpleHDA` 1.0.0** + layout 11；驱动 2.7 起自带 `NMXAudio`，实测接管了 ALC245 输出 |
-| 电池 / 充电状态 | ✅ | `SSDT-AC` + `_PSR`/`_Q20` 重命名（26 上充电实时更新；"电源适配器已连接"指示不显示） |
-| Windows 双系统引导 | ✅ | `LauncherOption = Full` + 自定义 `Entries` 图标 |
-| Ubuntu 三系统引导 | ✅ | `OpenLinuxBoot` + `Ext4Dxe`（OC 直接起内核，不经 GRUB/shim）；BLSpec 把名字改成 `Ubuntu` |
-| USB 端口映射 | ✅ | `USBToolBox` + 手工修正的 `UTBMap`（9 个端口，内部 255） |
-| 内置麦克风 | ✅ | **自研**：`ACPCapture.kext`（ACP6x PDM DMA）+ `ACPMicPlugin.driver`（HAL 输入，含高通/AGC/门限） |
-| Siri / 听写 | ✅ | HAL 插件暴露 `'imic'` 数据源控件（Siri 只认这个，见第十节） |
-| 风扇曲线 | ✅ | 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` **0.2.9**（fork：修 bug、0 RPM、EC 冷却、关机钩子）+ `fand`（2 s 轮询、曲线热更新）；App 3.x 可手动 0–100%（见第二十二节） |
-| CPU 频率上限 | ✅ | 同上 kext 写 AMD CPPC `MSR 0xC00102B3` 的 `MaxPerf`：`76/115/135/226` ≈ 2.18/3.30/3.87 GHz/不限 |
-| CPU 功耗墙 | ✅ | EC `0x37 OSPL` / `0x38 OSPT`：25 W 实测 24.65–25.04、35 W 实测 34.89–35.76、45 W 实测 43.9–44.9；`cpuctl` 插电 55 W / 电池 25 W |
-| 无线 Sidecar | ✅ | `native420` 采集 + x264 threads=4：50–58 fps、`gap_max 44–70 ms`（见第二十一节） |
-| 通用控制（AP≠149） | ✅ | 31/32 dwell 留守本信道，ROC 25→10 次/s |
-| 相机特效 / 桌上视角 | ✅ | 12-12 复测：无线特效可连续切换、无线桌上视角有画面（`caps-only` 垫片） |
-| Apple Watch 解锁 | ✅ | 信任/配对 + `BtRpaFix` 0.2.0 + `BtLeDlFix` 1.4.0 后正常（12-12 复测稳定） |
-| 睡眠 | ❌ | 固件只声明 Modern Standby，无 S3 |
-| 关机断电 | ✅ | 自研 `S5UsbKill.kext`：挂进 PM 树的 `systemWillShutdown` 里清 xHCI 的 `PME_En`/`PME_Status` 并置 D3hot（ACPI `_PTS` 路线在这台机器上无效，见第二十节） |
-| 图标渲染残影 | ❌ | 默认（玻璃）图标样式下部分系统图标串图层；3.1 仍存在（不是 #363） |
-| AirDrop / 连续互通 | ✅ | **AWDL 来自上游 PR #17**（KSLengYu，基线 `awdl-full-test`），本机做集成/构建/排障（`wtl/awdl/`）+ `BtLeDlFix`/`BtRpaFix`；AirDrop 30–45 MB/s、通用控制、相机（含特效）、有线/无线 Sidecar（无线 50–58 fps）、无线桌上视角、Watch 解锁、iPhone 5 GHz 热点全部可用（见第二十一节） |
+| 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.4.1**（内置 Blackwell NVENC） |
+| GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)） |
+| 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon/Watchdog 记住亮度（见[第六节](#六硬件背光与亮度持久化)） |
+| HiDPI / 240 Hz 缩放 | ⚠️ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 已解锁 1440×900–2048×1280 @ 240 Hz；但 **RTX 5070 12 GB** 命中 NullMoth 3.4.1 页表 12.4× 慢 Bug（HiDPI 动画掉至 10.5 fps；同机型 RTX 5060 8 GB 流畅，见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
+| AMD 核显 (`1002:13C0`) | ❌ | 固件切混合模式后已可见，但无真机可用 RDNA2 APU 驱动，暂不可用（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)） |
+| Wi-Fi | ✅ | `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`） |
+| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
+| AirDrop / 通用控制 / Watch 解锁 | ✅ | 纯净上游 AWDL + BLE 修复：`MtkAwdlSync` 命中率 **99.23%**，AirDrop 双向 30–45 MB/s，通用控制、Watch 解锁、iPhone 5 GHz 热点全部可用（见[第八节](#八连续互通与随航完整方案)） |
+| 无线 / 有线 Sidecar（随航） | ✅ | NullMoth 3.4.1 硬件 **NVENC HEVC 420**（`SidecarFix-NV` 动态 EncoderID：**60 fps、`Enc_time 5.9–7.9 ms`、`drop_fps=0`**）+ 原创 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos) 守护（全屏/边栏/触控栏/Apple Pencil 全通，见[第八节](#八连续互通与随航完整方案)） |
+| 连续互通相机 / 特效 / 桌上视角 | ✅ | 原创 [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) v1.1（进程白名单 `caps.dylib` + Metal 同步预热）：QuickTime / FaceTime / 人像影室光特效 / 无线桌上视角均可用 |
+| 音频输出 | ✅ | `AppleALC` 1.9.9 + `SimpleHDA` 1.0.0 + layout 11；NullMoth `NMXAudio` 同步接管 ALC245 输出 |
+| 内置麦克风 / Siri / 听写 | ✅ | 自研 [`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos)（`ACPCapture.kext` + `ACPMicPlugin.driver`，暴露 `'imic'` 控件过 Siri 门槛，见[第十节](#十内置麦克风与-siri自研-acp6x-pdm-驱动)） |
+| USB 端口映射 | ✅ | `USBToolBox` + 手工修正 `UTBMap`（9 端口，内部端口 255，见[第十一节](#十一usb-端口映射)） |
+| 触控板 | ⚠️ | `-vi2c-force-polling`（230 Hz 轮询可用；AMD GPIO 中断模式仍卡启动，见[第十二节](#十二触控板为什么目前保持-230-hz-轮询)） |
+| 电池 / 充电状态 / CPU 名称 | ✅ | `SSDT-AC`（26 上实时更新）+ `RestrictEvents`（`AMD Ryzen 9 9955HX`） |
+| 关机断电 | ✅ | 自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos)（PM 树 `systemWillShutdown` 清 xHCI PME + D3hot，见[第十四节](#十四关机变重启自研-s5usbkillkext)） |
+| 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 基于上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.9 + `fand`/`cpuctl` + `CPUctl.app` 3.x（EC `0x37/0x38` 功耗墙 15–55 W 实测精准生效，见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
+| Windows / Ubuntu 三系统引导 | ✅ | `BlessOverride`（Windows）+ `OpenLinuxBoot` + `Ext4Dxe`（Ubuntu 直启内核） |
+| 睡眠 | ❌ | 固件仅声明 Modern Standby（无 S3） |
+| 玻璃图标渲染残影 | ❌ | NullMoth 3.4.1 仍有；系统图标样式切「透明」可绕过 |
 
 ---
 
-# 一、迁移路径：15.8.1 → 26.7.1（全新安装，不是升级）
+## 目录
+
+- **第一阶段：系统安装与多系统引导**
+  - [一、迁移路径：15.8.1 → 26.7.x（全新安装，不是原地升级）](#一迁移路径1581--267x全新安装不是原地升级)
+  - [二、OpenCore 1.0.8 RELEASE、三系统引导与两个通用坑](#二opencore-108-release三系统引导与两个通用坑)
+- **第二阶段：显卡、显示、核显与亮度**
+  - [三、显卡：NullMoth 3.4.1、GPU 温度与当前已知 Bug](#三显卡nullmoth-341gpu-温度与当前已知-bug)
+  - [四、HiDPI 与 240 Hz 显示缩放](#四hidpi-与-240-hz-显示缩放)
+  - [五、AMD 核显（`1002:13C0`）驱动可能性与社区调研](#五amd-核显100213c0驱动可能性与社区调研)
+  - [六、硬件背光与亮度持久化](#六硬件背光与亮度持久化)
+- **第三阶段：无线、蓝牙与连续互通全家桶**
+  - [七、Wi-Fi 与蓝牙：`WTLWireless` + 蓝牙修复栈](#七wi-fi-与蓝牙wtlwireless--蓝牙修复栈)
+  - [八、连续互通与随航完整方案](#八连续互通与随航完整方案)
+- **第四阶段：音频、外设与整机电源/散热**
+  - [九、音频输出：macOS 26 移除 AppleHDA 后的方案](#九音频输出macos-26-移除-applehda-后的方案)
+  - [十、内置麦克风与 Siri：自研 ACP6x PDM 驱动](#十内置麦克风与-siri自研-acp6x-pdm-驱动)
+  - [十一、USB 端口映射](#十一usb-端口映射)
+  - [十二、触控板：为什么目前保持 230 Hz 轮询](#十二触控板为什么目前保持-230-hz-轮询)
+  - [十三、电池状态与关于本机 CPU 名称](#十三电池状态与关于本机-cpu-名称)
+  - [十四、关机变重启：自研 `S5UsbKill.kext`](#十四关机变重启自研-s5usbkillkext)
+  - [十五、风扇曲线、CPU 频率上限与 EC 功耗墙](#十五风扇曲线cpu-频率上限与-ec-功耗墙)
+- **第五阶段：未解决项与完整参考**
+  - [十六、未解决：睡眠](#十六未解决睡眠)
+  - [十七、当前最终配置参考与驱动版本管理](#十七当前最终配置参考与驱动版本管理)
+  - [十八、踩坑清单（速查）](#十八踩坑清单速查)
+  - [十九、参考项目与致谢](#十九参考项目与致谢)
+  - [二十、后续计划与许可免责](#二十后续计划与许可免责)
+
+---
+
+---
+
+# 一、迁移路径：15.8.1 → 26.7.x（全新安装，不是原地升级）
 
 ## 先说结论
 
@@ -116,12 +148,12 @@
 
 **代价**：
 
-- 26 里是**全新的系统**，没有驱动、没有音频、没有 Wi-Fi/蓝牙 —— 这些都要重装（见后续各节）
+- 26 里是**全新的系统**，没有驱动、没有音频、没有 Wi-Fi/蓝牙 —— 这些都要重装（见后文各节）
 - 引导器要用能同时识别两个系统的 OpenCore
 
 > 无线这套（`WTLWireless` + `LegionBtFix`）对系统构建是**白名单匹配**的：装成白名单外的小版本，
 > 原生前端会拒绝加载（Wi-Fi 退回以太网端口、没有菜单），`bluetoothd` 也可能反复崩。
-> 现在用 26.7.3（25G342）没问题，但每次升级小版本后都要回来确认一次（见第四、五节）。
+> 现在用 26.7.3（25G342）没问题，但每次升级小版本后都要回来确认一次（见第七节）。
 
 ## 关键：驱动要"从 15 写进 26"
 
@@ -149,27 +181,117 @@
 确认 26 稳定运行几天后，可以删除旧系统并把空间并入 26（**不可逆**，删前请确认个人文件已备份）：
 
 ```bash
-# 1. 确认 disk2 是那个 134.2 GB 的旧系统容器
-diskutil list disk2
-
-# 2. 删除旧系统的整个 APFS 容器（含其中的 Time Machine 备份卷）
-sudo diskutil apfs deleteContainer disk2
-
-# 3. 把释放出来的连续空间并入 26 的容器（0 = 用满所有可用空间）
-sudo diskutil apfs resizeContainer disk1 0
-
-# 4. 验证
-diskutil list && df -h /
-```
-
-本机结果：26 的容器从 **53.7 GB 扩到 187.9 GB**，可用空间从 14 GB 变成 138 GB。
-
-> 注意：删除后就没有可回退的旧系统了，唯一救援介质是 1401 安装 U 盘和事先备份的 EFI。
-
 
 ---
 
-# 二、显卡：NullMoth NVIDIA 驱动
+# 二、OpenCore 1.0.8 RELEASE、三系统引导与两个通用坑
+
+## 原理
+
+```
+固件 → EFI/Microsoft/Boot/bootmgfw.efi   （被替换成 OpenCore 引导器，24576 字节）
+     → OpenCore 菜单
+     → Select Windows 时按 BlessOverride 跳到 bootmgfw-orig.efi（原版引导器，3086680 字节）
+```
+
+## 步骤
+
+1. 把原版 `bootmgfw.efi` 备份成 `bootmgfw-orig.efi`
+2. 用 OpenCore 的 `BOOTx64.efi`（24576 字节）替换 `bootmgfw.efi`
+3. `config.plist → Misc → BlessOverride` 加一条：
+
+```
+\EFI\Microsoft\Boot\bootmgfw-orig.efi
+```
+
+## Ubuntu：不要用 GRUB，让 OpenCore 自己起内核
+
+装 Ubuntu 之后会出现两个问题，其实同一个根因：
+
+1. macOS 进不去了（卡 `Halting on critical error`）；
+2. OC 里选 Ubuntu 还要过一道 GRUB 菜单，图标也不对。
+
+**根因**：Ubuntu 安装器会把 `EFI/Boot/bootx64.efi` 换成自己的 shim（966,768 字节，和 `EFI/ubuntu/shimx64.efi` 一模一样），固件于是走 shim→GRUB，OpenCore 根本没被加载；而 macOS 的 `boot.efi` 由 GRUB 拉起时，`boot\System\Library\KernelCollections\...` 这个只有 OC 才有的卷前缀就不成立，于是 `LD.LKC|R.2` 之后直接 `Halting on critical error`。
+
+**做法**（`UEFI → Drivers` 两条，顺序在前）：
+
+```
+Ext4Dxe.efi        40960 B   ← 读 ext4
+OpenLinuxBoot.efi  69632 B   ← 直接发现内核 + initrd
+```
+
+然后删掉手工的 `Misc → Entries`（指向 `\EFI\ubuntu\grubx64.efi` 的那条），OC 就会自己扫出 Linux 内核。想改条目名和图标，在 **ext4 根**写 BLSpec：
+
+```bash
+
+## 引导：把 1401 的 DEBUG 构建换成官方 RELEASE
+
+1401 生成的 EFI 里，`OpenCore.efi` 是 **DEBUG 构建**（`872,448` 字节，版本串 `DBG-109-2026-10-19`）。它会在读 config **之前**先往屏幕上打十几行 `OC:` 横幅：
+
+```
+OC: Starting OpenCore...
+OC: Loaded configuration of 62798 bytes
+OCS: Missing key Base, context <Patch>!
+OC: Watchdog status is 0
+```
+
+这些行来自 OpenCore 自己的初始化代码，**config 里的 `Misc → Debug → Target` 管不到**（`Target` 要等日志系统初始化后才生效，那已经是第 15 行之后的事了）。想彻底去掉只有换 RELEASE 构建：
+
+```
+1. 下载 OpenCore-1.0.8-RELEASE.zip，取 X64/EFI/OC/OpenCore.efi（626,688 字节）
+2. 同版本的 BOOTx64.efi / OpenRuntime.efi / OpenCanopy.efi / ResetNvramEntry.efi 一起换
+   （版本不一致会被拒载，这一组要整组换）
+3. 换之前跑一遍 ocvalidate，把 config 修干净
+```
+
+`Misc → Debug → Target` 的位含义（顺带记一下）：
+
+| 位 | 去哪 |
+|---|---|
+| `0x01` | 日志文件 |
+| `0x02` | **屏幕 console** |
+| `0x04` | DataHub |
+| `0x08` | 串口 |
+| `0x40` | 文件（非易失） |
+
+本机用 `65`（`0x41` = 文件 + 日志，关掉屏幕）。换成 RELEASE 后，`opencore-*.txt` 里只剩下 boot.efi 自己写的 `AAPL:` 行。
+
+整套替换脚本见 [`tools/oc-release-swap/install.sh`](tools/oc-release-swap/install.sh)（会先备份整个 `EFI` 再动手，并生成 `rollback.sh`）。
+
+## 两个通用 OpenCore 坑
+
+## ① `NVRAM → Add` 不会覆盖已存在的变量
+
+OpenCore 日志里会这样写：
+
+```
+OCVAR: Setting NVRAM 7C436110-...:boot-args - ignored, exists
+```
+
+**只写不存在的键。** 所以想让配置里的 `boot-args` 生效，必须在 `NVRAM → Delete` 里同时登记这个键：
+
+```xml
+<key>NVRAM</key>
+<dict>
+  <key>Add</key>    <dict> ... boot-args = "-v ... 你的参数" ... </dict>
+  <key>Delete</key> <dict> ... <array><string>boot-args</string></array> ... </dict>
+</dict>
+```
+
+否则内核拿到的永远是 NVRAM 里残留的旧值 —— 我们就是这样"明明改了配置却没生效"查了半天。
+
+## ② `MinKernel` / `MaxKernel` 用的是 Darwin 内核版本，不是 macOS 版本
+
+| macOS | Darwin |
+|---|---|
+| 15 Sequoia | 24.x |
+| **26 Tahoe** | **25.x** |
+
+所以限制"只在 macOS 26 加载"要写 `MinKernel = 25.0.0`，写 `26.0.0` 永远不会匹配。
+
+---
+
+# 三、显卡：NullMoth 3.4.1、GPU 温度与当前已知 Bug
 
 驱动仓库：<https://github.com/nullmoth/nvidia-macos-driver>
 
@@ -240,7 +362,8 @@ cd /Users/Shared/nullmoth/pkgroot && ./install.sh
 | 2.7 | **自带 Tahoe HD Audio 驱动**（`NMXAudio`，Realtek + NVIDIA HDMI/DP）、ARM apps 翻译器、内核 panic 修复 |
 | 2.8 | 开源内核模块换到 **620.70.06**、DLSS 4/4.5 走 MetalFX、Metal 4 对象模型 |
 | 2.9 | 关机/重启前把 GPU 静默、BAR 还给固件（#488）；笔记本亮度启动时不再覆盖已保存值（#525）；240/300Hz 面板 |
-| **3.1** | 当前使用中（26.7.3） |
+| 3.1 | 曾用稳定基线（26.7.3） |
+| **3.4.1** | **当前使用中（26.7.3）**：原生内置 Blackwell NVENC（`com.nvmtl.videoencoder.hevc.nvenc`）、配合 `nvfbdsr=1` 支持非整倍 HiDPI |
 
 版本之间不是只改 bug：2.7 把音频接管了，2.8 换的是内核模块本体，2.9 动的是关机路径 —— 升级前先看 release notes 再决定。
 
@@ -296,9 +419,66 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 
 一个顺带的结论：把驱动的偏移从 `0x20460` 换成 `0xAD0A90`，它原有的 `(raw >> 8) & 0x1FF` 正好能解出 `0x39 = 57 °C` —— 也就是说上游只需要按芯片选偏移，不需要改算法。
 
+## NullMoth 3.4.1 当前已知 Bug 汇总（本机实测）
+
+截至 **NullMoth 3.4.1**（GSP `620.70.06` / macOS `26.7.3`），本机（RTX 5070 Laptop 12 GB，`10DE:2D18`）已取证的驱动层缺陷如下（详细英文复现与数据见 [docs/issue-5070-12gb-vaspace-12x.md](docs/issue-5070-12gb-vaspace-12x.md) 与 [docs/分辨率与HiDPI-完整记录.md](docs/分辨率与HiDPI-完整记录.md)）：
+
+| # | 现象 / Bug | 实机证据（`[已验证]`） | 当前状态 / 规避方式 |
+|---|---|---|---|
+| 1 | **RTX 5070 12 GB GPU 页表操作慢 12.4×，导致 HiDPI 动画掉至 ~10.5 fps** | 与同主板 HP OMEN 16 `8F06` + **RTX 5060 8 GB**（`10DE:2D19`，逐字节 SHA-256 相同的 3.4.1 二进制与配置）严格对照：创建/释放单张 `3200×2000` Private Metal 纹理，5060 8 GB 仅 **`4.37 ms`**，本机 5070 12 GB 高达 **`54.1 ms`**（`alloc 24.8–29.4 ms + free 25.7–28.0 ms`）。98% 耗时落在 `NV50_MEMORY_VIRTUAL 0x50a0` / `MAP_MEMORY_DMA` / `FREE`（64 KB 页约 65 µs/页），叠加 `NVRMUserClient::esc` 全局 `_IOLockLock` 卡死 `WindowServer`。硬件链路本身完全健康（PCIe 10.79 GB/s、VRAM 259.7 GB/s）。怀疑与 12 GB VRAM 超出 8 GB BAR1 窗口有关 | **待上游修复**；1× 原生分辨率流畅，HiDPI 下可关台前调度减少大纹理抖动；**切勿**开启 `NVK_HUGEPAGE=1`（虽让页表快 20×，但会导致 `WindowServer`/Chromium 严重贴图花屏） |
+| 2 | **默认（玻璃）图标样式下部分系统图标串图层/残影** | 3.1 → 3.4.1 持续复现（非早期 #363 Dock 模糊问题，见上游 issue #89） | 系统设置 → 外观/图标样式切为「透明」可绕过 |
+| 3 | **Blackwell GPU 温度不进 `PerformanceStatistics`** | `NVAccel` 硬编码旧架构偏移 `0x20460`，GB206 读回哨兵值 `0xbadf1100` 放弃上报 | 已用自研 [`GPUTemp.kext`](https://github.com/Game-5040/gputemp-macos) 读取 `0xAD0A90..0xAD0AA4` 发布 SMC `TG0D`/`TG0P` 绕过 |
+| 4 | **重启/休眠唤醒后屏幕亮度复位 100%** | `NVRM` 的 `publishBacklight()` 未持久化上次亮度，唤醒后数百毫秒还可能二次覆写 | 已用 `brightness-early` + `brightness-watch` 守护绕过（见[第六节](#六硬件背光与亮度持久化)） |
+| 5 | **NVENC `444f` 编码极慢；随航 `CGVirtualDisplay` 重配卡 `1x1 bounds` / 回退 `2560×1440`** | `2732×2048` 实测：`NVMTL_NVENCVT=1` 下 `420f` 仅 **`4.5–5.3 ms/帧`**，但 `444f` 首帧初始化 `4.9 s`、稳态 `55–75 ms/帧`；随航切换布局时 `WindowServer` 报 `Can't run fallback without surface` 与 `1x1 bounds`（导致黑边或永久模糊） | 随航强制用硬件 HEVC **420**（`SIDECARFIX_MODE=420`）+ 自研 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos) 常驻守护秒级自愈 |
+| 6 | **非整倍 HiDPI 重采样缺 AIR 变体** | 日志报 `UberResampleLanczosFragmentBGRA has no AIR — cannot be reflected`，回退通用路径 | 优先使用整倍 `1280×800` HiDPI 或 `1×` 模式 |
+| 7 | **`nvrm610.conf` 实验池参数风险** | `NVMTL_IMAGE_POOL=1`、`NVMTL_PRIVATE_POOL=1`、`OverrideFbSize`、`NVK_HUGEPAGE=1` 在本机均会引发花屏或崩溃 | **永久禁用**；`nvrm610.conf` 仅保留原厂 5 行 + `NVMTL_NVENCVT=1` |
+
 ---
 
-# 三、亮度：`nvrmacpibl=1`
+# 四、HiDPI 与 240 Hz 显示缩放
+
+> 完整测试矩阵、采样堆栈与 `nvrm610.conf` 对比见 [docs/分辨率与HiDPI-完整记录.md](docs/分辨率与HiDPI-完整记录.md)；RTX 5070 12 GB vs RTX 5060 8 GB 对照取证见 [docs/issue-5070-12gb-vaspace-12x.md](docs/issue-5070-12gb-vaspace-12x.md)。
+
+## 1. 解锁 240 Hz 全档位 HiDPI（`nvfbhidpi=1 nvfbdsr=1` + Display Override）
+
+早期 3.1 阶段只用 `nvfbhidpi=1` 时，系统列表只暴露整倍 2×（`1280×800`）。升级到 **NullMoth 3.4.1** 并配合 [@xiaoyizpast](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的方案后，完整解锁步骤为：
+
+1. **boot-args**：启用 `nvfbhidpi=1 nvfbdsr=1`（`nvfbdsr=1` 解锁非整数倍渲染后备缓冲，如 `3200×2000`；内屏固定 240 Hz 时**不要**开 `nvfbvrr=1`）。
+2. **Display Override**：使用 `tools/display-hidpi/install.sh`（源自 `Hackintosh-OMEN-8f06`）为内屏生成 `/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-9e5/DisplayProductID-cd1`。
+3. 重启后「显示器」即完整出现 `1280×800` / `1440×900` / `1600×1000` / `1680×1050` / `1728×1080` / `1920×1200` / `2048×1280 @ 240 Hz` HiDPI 选项。
+
+## 2. 本机（RTX 5070 12 GB）实测表现与卡顿定案
+
+- **RTX 5060 8 GB（同主板 8F06）**：以上所有 HiDPI 档位（甚至 5K 后备）桌面与全屏动画均**流畅**。
+- **本机 RTX 5070 12 GB（`10DE:2D18`）**：
+  - `2560×1600 1× @ 240 Hz` / `1600×1000 1× @ 240 Hz`：**完全流畅**。
+  - 任意 HiDPI 档位（含 60 Hz 降频对照）：全屏切换/台前调度动画明显卡顿（10.5 fps），根因已 100% 锁定为上节所述的 **NullMoth 3.4.1 页表操作 12.4× 慢 Bug**（`54.1 ms` vs `4.37 ms`），与刷新率、GPU 算力和 Override 写法均无关。
+- **使用建议**：等 NullMoth 上游修复 12 GB VRAM > 8 GB BAR1 的页表慢路径前，日常追求清晰度可用 `1280×800` HiDPI（关闭台前调度减少大纹理分配），追求极致 240 Hz 顺滑可用 `1×` 模式；`nvrm610.conf` 切勿乱加 `NVK_HUGEPAGE=1` 或 `NVMTL_ASYNC_COMMIT=1`（实测负优化或花屏）。
+
+---
+
+# 五、AMD 核显（`1002:13C0`）驱动可能性与社区调研
+
+> 完整硬件基线、6 个社区项目逐一审计以及与 Intel Xe 双卡共存路线的详细对比，见专题报告：[docs/AMD核显-可能性分析.md](docs/AMD核显-可能性分析.md)。
+
+## 一句话结论（`[已验证]`）
+
+**现阶段在裸机 macOS 26.7.3 上把 Ryzen 9 9955HX 内置核显（`1002:13C0`）驱动起来或做「核显主屏 + NVIDIA 独显副卡」仍不可行，唯一阻塞是缺乏真机可用的驱动。**
+
+## 关键事实
+
+1. **硬件已可见，但无驱动挂载**：固件切换显卡模式后，系统报告已能枚举出 `AMD 1002:13C0 rev 0xd8`（底层 IP 为 `gfx1036` / 2 CU / `DCN 3.1.5` / `SMU 13.0.5`，ACPI `…/GP17/VGA@0`），但仅挂上通用 nub `AMDSupport`，`Kernel Extension Info: No Kext Loaded`，没有任何显示输出口。
+2. **Apple 原生驱动白名单不含 APU**：`AMDRadeonX6000` 仅含 Navi 21/22/23 独显 PCI ID，从未写过 AMD APU 代码。
+3. **社区 6 条路线审计结果**：
+   - **NullMoth `RDNA2iGPU` / `nmhybrid` + `NMGopFB`**：1401 配置里虽列出 `1002-13C0`（开关 `-nmrdna2igpu`），但处于实验性 bring-up，无 26.7.3 真机成功验证；
+   - **`icex/macos-raphael-igpu`**：基于 Linux/QEMU 虚拟化与早期试验，不满足裸机物理显示；
+   - **`FranciumOS-org/Radeonized` / `ownback/Ryzentosh-GPU`**：无可用于 `gfx1036` + DCN 3.1.5 的成熟裸机 kext；
+   - **`AppleHax/NootedRed` / `Cobalt64`**：NootedRed 针对 Vega（GCN5），不支持 RDNA2；Cobalt64 尚未达到裸机桌面可用状态。
+4. **对比 Intel Xe + NVIDIA 共存路线**：Intel 核显已有 `WhateverXe` + `NMIntelFB` + `NVPrimarySelector` 实现「1+1 共存」，而 AMD `13C0` 端目前仍属「0+1（纯独显）」。后续重点关注 NullMoth `RDNA2iGPU` 与 `Cobalt64` 的真机进展。
+
+---
+
+# 六、硬件背光与亮度持久化
 
 DSDT 里本来就有背光设备（`\_SB.PCI0.GP17.VGA.LCD`，带 `_BCL`/`_BCM`），但 NVIDIA 驱动默认不去驱动它。
 
@@ -369,7 +549,9 @@ agent   brightness-watch   常驻 C 进程    写 DisplayServices           → 
 
 ---
 
-# 四、Wi-Fi / 蓝牙：`WTLWireless` 0.15.0（三合一）
+# 七、Wi-Fi 与蓝牙：`WTLWireless` + 蓝牙修复栈
+
+## Wi-Fi：`WTLWireless` 0.15.5（三合一）
 
 仓库：<https://github.com/watchthelight-labs/WTLWireless>
 
@@ -403,81 +585,8 @@ WTLWireless.kext
 
 ```bash
 kmutil showloaded | grep watchthelight
-# org.watchthelight.WTLWireless (0.15.0)
-# org.watchthelight.WTLWireless.Native (0.15.0)
-# org.watchthelight.WTLWireless.Bt (0.15.0)
 
-ioreg -r -c WTLWireless -l -w0 | grep -E '"MtkState"|"MtkFrontEndActive"|"MtkCountry"|"MtkChipName"'
-# MtkState = "W6 pass: en1 passing traffic"
-# MtkFrontEndActive = "native"
-# MtkChipName = "MT7925"
-```
-
-`MtkScan` 是驱动自己的扫描缓存，一行一个网络：`SSID/信道/RSSI/加密`，末尾带 `!` 表示**不可加入**（比如企业级 `wpa2!`）。
-
-## 版本与 ABI
-
-原生前端靠 `MtkNativeAbi` 做**白名单硬匹配**：`MtkNativeAbi` 里的 `Builds` 列出它认的系统构建，不匹配就拒绝加载（回退成以太网前端 `en1`，菜单消失）。
-
-本机 26.7.3（25G342）不在白名单里（只有 25G241 / 25G332 / 25G416），驱动会**回退到不高于当前系统的最新白名单构建 25G332** —— 实测照样能联网，只是这种跨版本组合官方没承诺。
-
-### 0.15.0 是什么（2026-11-12）
-
-- 把原来三个独立仓库（`mt7925-hackintosh-wifi` 的 `MtkWlan`、`-native` 的 `MtkWlanNative`、`-bluetooth` 的 `MtkBt`）合并成**一个包**：主体 `WTLWireless.kext` + 两个插件 `Contents/PlugIns/WTLWirelessNative.kext`、`WTLWirelessBt.kext`
-- 驱动条目必须**主体在前、插件在后**，且新旧不能共存（`MtkWlan*` / `MtkBt` 必须先删干净）
-- 芯片表扩展到 **MT7927**；`setCOUNTRY_CODE` 从 0.4.13 起真正下发（用 `ioreg -c WTLWireless -l | grep MtkCountry` 看）
-- 装完的标志：`WTLWireless` / `.Native` / `.Bt` 三个都显示 `0.15.0`，`MtkState = "W6 pass: en1 passing traffic"`，`MtkFrontEndActive = native`
-
-### 怎么知道有没有新版
-
-`github.com` 经常连不上，用 API 查最新 tag：
-
-```bash
-T=ghp_xxx   # 有 rate limit，带个 token 更稳
-for r in watchthelight-labs/WTLWireless watchthelight-labs/WTLLegionBtFix \
-         acidanthera/BrcmPatchRAM nullmoth/nvidia-macos-driver; do
-  printf '%-40s ' "$r"
-  curl -s -H "Authorization: token $T" "https://api.github.com/repos/$r/releases/latest" \
-    | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("tag_name"),d.get("published_at","")[:10])'
-done
-```
-
-截至 2026-11-26 的最新版：`WTLWireless 0.15.0` / `WTLLegionBtFix 0.3.0` / `BrcmPatchRAM 2.7.2` / NVIDIA 驱动 `3.1` —— 本机都已是这个版本。升级网卡驱动的活脚本在 `tools/wtl-upgrade/install.sh`（备份 config、逐二进制校验 SHA-256、失败回滚、生成 `rollback.sh`）。
-
-## 已知缺口
-
-| 缺口 | 表现 |
-|---|---|
-| WPA3-SAE / 企业级 802.1X | `MtkScan` 里标 `!`，点了也连不上 |
-| AWDL | 上游原版驱动没有 `awdl0`；换含 PR #17 的构建后可用（见第二十一节） |
-| 区域码 | `setCOUNTRY_CODE` 只记录不执行，DFS 频道只能被动扫描 |
-| ~~iPhone 5 GHz 热点~~ | **已解决**：AWDL 更新后 5 GHz 热点可直接加入（旧版本的现象见下） |
-
-## iPhone 热点：旧版本只能 2.4 GHz（已在 AWDL 更新后解决）
-
-> **2026-12-08 更新**：换含 PR #17 的 AWDL 构建后，iPhone 的 **5 GHz** 热点可以直接从菜单加入，不需要再降「最大化兼容性」。下面这段保留为旧版本（0.15.0，无 AWDL）的现场记录。
-
-实测（2026-11，WTLWireless 0.15.0 / macOS 26.7.3）：
-
-| 热点 | 驱动缓存 `MtkScan` | `networksetup` 返回 | 结果 |
-|---|---|---|---|
-| iPhone 5 GHz（ch44） | `iPhone 12 mini/44/-33/wpa2`（无 `!`） | `Could not find network` | macOS 看不见 |
-| iPhone 2.4 GHz（ch6） | `iPhone 12 mini/6/-31/wpa2` | 加入成功 | `172.20.10.2`，能上网 |
-| 安卓 5 GHz 热点（ch149） | 有 | 加入成功 | 正常 |
-
-也就是说（旧版本）：**安卓的 5 GHz 热点能用，iPhone 的 5 GHz 热点不能**；当时只能让 iPhone 打开「最大化兼容性」降到 2.4 GHz。
-
-菜单里那条同名条目是「连续互通热点」（Instant Hotspot），走 AWDL，本来就用不了，要走命令行：
-
-```bash
-networksetup -setairportnetwork en1 "iPhone 12 mini" "密码"
-```
-
-封装好的脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh)（`list` / `status` / `join` / `forget`，连不上时会打印手机热点的三条对策）。
-
----
-
-# 五、蓝牙：三件套 + 两个 NVRAM 键
+## 蓝牙：三件套 + 两个 NVRAM 键
 
 加载器：<https://github.com/watchthelight-labs/WTLWireless>（蓝牙是包里的 `WTLWireless.Bt` 插件）
 补丁：<https://github.com/watchthelight-labs/WTLLegionBtFix>（`LegionBtFix` 0.3.0，仓库已改名）
@@ -507,7 +616,7 @@ bluetoothInternalControllerInfo = <0000000000000000000000000000>   14 字节（�
 | kext | 作用 |
 |---|---|
 | `BlueToolFixup` 2.7.2 | 让 `bluetoothd` 接受第三方控制器 |
-| `WTLWireless.Bt` 0.15.0 | 给 MT7925 灌蓝牙固件（原 `MtkBt`；0.15.0 起并进 WTLWireless 包，支持 `0E8D:8C38`） |
+| `WTLWireless.Bt` 0.15.5 | 给 MT7925 灌蓝牙固件（原 `MtkBt`；0.15.0 起并进 WTLWireless 包，支持 `0E8D:8C38`） |
 | `LegionBtFix` 0.3.0 | 修 `bluetoothd` 的 LE 连接崩溃（按指令窗口匹配，不再锁单个系统构建） |
 
 `LegionBtFix` 名字带 Legion 但不是联想专用：它补的是苹果 `bluetoothd` 的机器码（按页面哈希匹配），与笔记本品牌无关。
@@ -523,7 +632,64 @@ State: On, Chipset: THIRD_PARTY_DONGLE
 
 ---
 
-# 六、音频：macOS 26 移除了 AppleHDA
+# 八、连续互通与随航完整方案
+
+> 完整攻关日志（2026-12-05 至 12-14，含全部证伪假设、实测数据与上游 Issue #18 交互）：[docs/连续互通攻关全过程-2026-12-05至12-08.md](docs/连续互通攻关全过程-2026-12-05至12-08.md)；按编号维护的改动档案：[docs/连续互通-AWDL改动记录.md](docs/连续互通-AWDL改动记录.md)。
+
+## 1. 为什么原版驱动不能连续互通
+
+watchthelight 原版 `WTLWireless` 只实现基础设施 Wi-Fi 与蓝牙，没有 `awdl0` / `llw0`。而 AirDrop、通用控制、随航（Sidecar）、连续互通相机、Apple Watch 解锁全部建立在 **AWDL + BLE 广播** 之上。
+
+**版权与来源说明**：AWDL 驱动本体来自 **KSLengYu** 的 [WTLWireless PR #17 / `awdl-full-test`](https://github.com/watchthelight-labs/WTLWireless/issues/18)，蓝牙修复 `BtLeDlFix` / `BtRpaFix` 与硬件编码垫片 `SidecarFix-NV` 主体也归属 KSLengYu；本机完成的是 ABI 构建适配、NullMoth 3.4.1 NVENC 420 适配、根因排障，以及两个原创用户态组件（[`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) 与 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos)）。
+
+## 2. 2026-12-14 最终架构（替代 12-12 旧方案）
+
+12-12 曾采用「本地 `31/32` 信道留守补丁 + CPU `SidecarFix-Xe`（x264 吃 300%+ CPU）+ 全局无白名单注入」的临时方案。12-14 实测发现：**校园网漫游到 DFS 信道 52 时，`31/32` 补丁反而会在空闲/发现期每 ~5 s 强钉 ch 52 饿死 149 探测，导致 `MtkAwdlBa` 88% 重排超时与反复 `Device Lost`**。因此 12-14 已全面重构为更干净的四层现行方案（全部 `[已验证]`）：
+
+| 层级 | 组件 | 作用与实测指标 |
+|---|---|---|
+| **1. AWDL 链路** | **纯净上游 `WTLWireless.kext`**（`awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`，**移除 `31/32` 本地补丁**） | `MtkAwdlSync` 命中率 **99.23%**，`MtkAwdlBa` 重排超时从 88% 降至 **6.7%**，`MtkLlwStats` 零丢包；AirDrop 双向 30–45 MB/s，iPhone 5 GHz 热点直连 |
+| **2. 蓝牙广播与 RPA** | `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 | 解决反向发现（设备能看见 Mac）与 Apple Watch 解锁（注：若偶发 `bluetoothd` SIGBUS 崩溃，可用 `bt-toggle.sh btrpa-off` 隔离） |
+| **3. 随航硬件编码** | **NullMoth 3.4.1 `NVMTL_NVENCVT=1`** + 升级版 **`SidecarFix-NV`**（动态匹配 `*hevc*nvenc*` → `com.nvmtl.videoencoder.hevc.nvenc`，默认 **`420`** 零回读模式） | 彻底淘汰 300%+ CPU 的 x264 软编！2732×2048 实测 **`60 fps`、`Enc_time 5.9–7.9 ms`、`PreProc 0.00 ms`、`drop_fps=0`、`RemoteBWE 60001 kbps`、`PLR 0%`**（注：444f 模式实测 55–75 ms/帧不可用，故默认走 420） |
+| **4. 两个原创用户态组件** | ① [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) v1.1（`caps.dylib` 加 `getprogname()` 进程白名单 + Metal 同步预热）<br>② [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos)（无界面 AppKit 常驻守护 `--watch`） | ① 只注入 `ContinuityCaptureAgent`/`avconferenced`/`SidecarDisplayAgent`，不再污染其他 GUI App，解锁连续互通相机/特效/无线桌上视角；<br>② 1 秒内自动修复 NullMoth 下随航退回 `2560×1440` 黑边和切换边栏/触控栏时的 `1x1 bounds` 永久模糊，全屏/边栏/触控栏/Apple Pencil 全部实测通过 |
+
+## 3. 能力矩阵（2026-12-14 实测）
+
+| 能力 | 状态 | 实测说明 |
+|---|---|---|
+| AirDrop 双向（Mac ↔ iPad / iPhone） | ✅ | 同 149 信道 30–45 MB/s；见下方跨信道提示 |
+| 通用控制（Universal Control） | ✅ | 流畅无一秒一卡 |
+| 无线 / 有线 Sidecar（全屏/边栏/触控栏/Pencil） | ✅ | 60 fps 硬件 NVENC 420 + `sidecar-fit-macos` 自动 HiDPI / 解除模糊 |
+| 连续互通相机（QuickTime / FaceTime / 特效 / 无线桌上视角） | ✅ | 白名单 `caps.dylib`（仅改 5 能力位，不伪造 `usable/magic`） |
+| 连续互通麦克风 / Apple Watch 解锁 / AirPlay 音频 | ✅ | 均已复测通过 |
+| Sidecar 运行期间同时用 AirDrop | ❌ | 单射频时分复用物理限制，断开 Sidecar 即恢复 |
+
+## 4. 一键运维与跨信道使用提示
+
+```bash
+# 查看连续互通 + 随航 + 守护完整状态
+bash wtl/awdl/fix-continuity.sh status
+
+# 整套安装（纯净 AWDL kext + NVENC 420 + 白名单 caps + sidecar-fit 守护，需重启一次）
+sudo bash wtl/awdl/fix-continuity.sh install
+
+# 零重启、免 sudo 单独更新/回滚 sidecar-fit 守护
+bash wtl/awdl/fix-continuity.sh fit-install
+bash wtl/awdl/fix-continuity.sh fit-rollback
+
+# 零重启切换随航编码器（NVENC 420 <-> x264 备用）
+sudo bash wtl/awdl/fix-continuity.sh switch-nv
+sudo bash wtl/awdl/fix-continuity.sh switch-xe
+
+# 一键完整回滚
+sudo bash wtl/awdl/fix-continuity.sh rollback
+```
+
+> **多 AP / 校园网跨信道物理边界（`[已验证]`）**：当 Mac 与 iPad 关联在 `ch 149`、而 iPhone 关联到同一 SSID 的另一颗 AP（如 `ch 157`，空闲仅 `2/16` 槽在 149）时，iPhone 隔空投送稳定但握手等待偏长，无线连续互通相机也会有轻微帧间隔抖动。在 iPhone 控制中心**断开当前 Wi-Fi 关联（保持 Wi-Fi 开关打开）**后，AirDrop 发送立刻明显变快——这是单射频跨信道调度的物理边界，不需要再叠本地驱动补丁。
+
+---
+
+# 九、音频输出：macOS 26 移除 AppleHDA 后的方案
 
 ## 病因
 
@@ -571,144 +737,7 @@ AppleALC 1.9.9 里 ALC245 只有 layout **11 / 12 / 13**：
 
 ---
 
-# 七、电池 / 充电状态
-
-HP 的 DSDT 里 `_PSR` 读的是一个永远不置位的 EC 字段（`R400`），所以要自己算。
-
-## SSDT-AC
-
-从 EC 的 `R830` bit15 推导交流电状态，并接管 `_Q20` 通知。
-
-## ACPI 重命名
-
-```
-ACPI → Patch:
-  _PSR → XPSR   （requires SSDT-AC.aml）
-  _Q20 → XQ20   （requires SSDT-AC.aml）
-ACPI → Add:
-  SSDT-AC.aml
-```
-
-验证：
-
-```bash
-pmset -g batt
-# Now drawing from 'AC Power'
-# -InternalBattery-0  77%; charging; 0:31 remaining present: true
-```
-
-> **macOS 26 上的表现和 15 有差异：**
->
-> - ✅ **充电状态实时更新**：插拔充电器后，电量与充电状态立刻变化（15 上有约 60 秒轮询延迟）
-> - ⚠️ 但"**已连接电源适配器**"这个状态指示不再显示 —— `ioreg` 里 `ExternalConnected` 仍然是 `Yes`，只是系统 UI 不呈现
->
-> 这是 26 上 `AppleSmartBattery` 行为变化带来的副作用，不影响实际充电。
-
----
-
-# 八、Windows 双系统引导
-
-## 原理
-
-```
-固件 → EFI/Microsoft/Boot/bootmgfw.efi   （被替换成 OpenCore 引导器，24576 字节）
-     → OpenCore 菜单
-     → Select Windows 时按 BlessOverride 跳到 bootmgfw-orig.efi（原版引导器，3086680 字节）
-```
-
-## 步骤
-
-1. 把原版 `bootmgfw.efi` 备份成 `bootmgfw-orig.efi`
-2. 用 OpenCore 的 `BOOTx64.efi`（24576 字节）替换 `bootmgfw.efi`
-3. `config.plist → Misc → BlessOverride` 加一条：
-
-```
-\EFI\Microsoft\Boot\bootmgfw-orig.efi
-```
-
-## Ubuntu：不要用 GRUB，让 OpenCore 自己起内核
-
-装 Ubuntu 之后会出现两个问题，其实同一个根因：
-
-1. macOS 进不去了（卡 `Halting on critical error`）；
-2. OC 里选 Ubuntu 还要过一道 GRUB 菜单，图标也不对。
-
-**根因**：Ubuntu 安装器会把 `EFI/Boot/bootx64.efi` 换成自己的 shim（966,768 字节，和 `EFI/ubuntu/shimx64.efi` 一模一样），固件于是走 shim→GRUB，OpenCore 根本没被加载；而 macOS 的 `boot.efi` 由 GRUB 拉起时，`boot\System\Library\KernelCollections\...` 这个只有 OC 才有的卷前缀就不成立，于是 `LD.LKC|R.2` 之后直接 `Halting on critical error`。
-
-**做法**（`UEFI → Drivers` 两条，顺序在前）：
-
-```
-Ext4Dxe.efi        40960 B   ← 读 ext4
-OpenLinuxBoot.efi  69632 B   ← 直接发现内核 + initrd
-```
-
-然后删掉手工的 `Misc → Entries`（指向 `\EFI\ubuntu\grubx64.efi` 的那条），OC 就会自己扫出 Linux 内核。想改条目名和图标，在 **ext4 根**写 BLSpec：
-
-```bash
-# Ubuntu 里执行（/boot 在 ext4 根上）
-sudo mkdir -p /loader/entries
-cat <<EOF | sudo tee /loader/entries/ubuntu.conf
-title Ubuntu
-version 7.0.0-44-generic
-linux /boot/vmlinuz-7.0.0-44-generic
-initrd /boot/initrd.img-7.0.0-44-generic
-options root=PARTUUID=<你的 root 分区 PARTUUID> ro quiet splash
-EOF
-
-sudo cp /boot/efi/EFI/OC/Resources/image/Acidanthera/GoldenGate/Ubuntu.icns /.VolumeIcon.icns
-echo Ubuntu | sudo tee /.contentFlavour
-```
-
-四个坑：
-
-- **驱动条目要克隆完整字段**：手写 `Path/Enabled/LoadEarly/Arguments` 会被 `ocvalidate` 判 `Missing key Comment` / `HideVerbose`，`Serialisation returns 5 errors`；
-- **`RequestBootVarRouting` 在 1.0.8 里不存在**，写进 `Misc → Boot` 或 `Misc → Security` 都报 `No schema for ...`；
-- **BLSpec 只能放 ext4 根，不能放 ESP**：放 ESP 上 OC 会先读它、再去 ext4 找内核，日志里是 `LNX: /boot/vmlinuz-... not found`，条目必废；
-- **别动 `PickerAttributes` 的 `USE_VOLUME_ICON` 位**：macOS 条目的图标唯一来源就是 Preboot 里的 `.VolumeIcon.icns`，去掉这一位 macOS 图标会变回通用图标。
-
-还有一个容易误判的现象：在 Ubuntu 里**改过刷新率**之后 warm reboot，macOS 会卡 Logo 或直接 `Halting on critical error`；不改刷新率、或者改完**关机**（ACPI S5 真断电）就没问题。刷新率是 GPU/面板的运行时状态，不落盘，warm reset 不会复位它。
-
-## 两个坑
-
-- **`Misc → Entries` 只接受 UEFI 设备路径**，写文件路径会报"路径无效"。文件路径要用 `BlessOverride`。
-- 如果复制的 EFI 里 `BlessOverride` 是空的，Windows 就进不去（表现为 OC 菜单里没有 Windows 条目）。
-
----
-
-# 九、两个通用 OpenCore 坑（这两个坑让我们浪费了很多时间）
-
-## ① `NVRAM → Add` 不会覆盖已存在的变量
-
-OpenCore 日志里会这样写：
-
-```
-OCVAR: Setting NVRAM 7C436110-...:boot-args - ignored, exists
-```
-
-**只写不存在的键。** 所以想让配置里的 `boot-args` 生效，必须在 `NVRAM → Delete` 里同时登记这个键：
-
-```xml
-<key>NVRAM</key>
-<dict>
-  <key>Add</key>    <dict> ... boot-args = "-v ... 你的参数" ... </dict>
-  <key>Delete</key> <dict> ... <array><string>boot-args</string></array> ... </dict>
-</dict>
-```
-
-否则内核拿到的永远是 NVRAM 里残留的旧值 —— 我们就是这样"明明改了配置却没生效"查了半天。
-
-## ② `MinKernel` / `MaxKernel` 用的是 Darwin 内核版本，不是 macOS 版本
-
-| macOS | Darwin |
-|---|---|
-| 15 Sequoia | 24.x |
-| **26 Tahoe** | **25.x** |
-
-所以限制"只在 macOS 26 加载"要写 `MinKernel = 25.0.0`，写 `26.0.0` 永远不会匹配。
-
----
-
-# 十、内置麦克风：自研 ACP6x PDM 驱动（kext + HAL 插件）
+# 十、内置麦克风与 Siri：自研 ACP6x PDM 驱动
 
 > 代码与详细设计在独立仓库：<https://github.com/Game-5040/acp6x-pdm-macos>
 > 这一节只记结论、关键数据和踩过的坑。
@@ -813,195 +842,10 @@ kObjectID_DataSource_Input = 6
 ## 安装
 
 ```bash
-# 1) kext（需要先在 config.plist 的 Kernel → Add 里加一条）
-cd capture && ./build.sh
-sudo ../tools/install-capture.sh install     # 备份 config、逐文件校验、ocvalidate，失败自动回滚
-# 重启
-
-# 2) HAL 插件（不需要重启）
-cd ../plugin && ./build.sh
-sudo ./install.sh                            # 拷到 /Library/Audio/Plug-Ins/HAL/ 并重启 coreaudiod
-```
-
-验证：
-
-```bash
-ioreg -rc ACPCapture -l | grep -E 'writeBytes|dmaEnable|ticks'
-# 应该看到 writeBytes 在涨、dmaEnable=3、ticks 在涨；不动就说明 DMA 没起来
-
-system_profiler SPAudioDataType | grep -A3 "AMD ACP PDM"
-# 应该出现 AMD ACP PDM Microphone（2 通道 / 48000）
-
-sudo ./tools/acpcap/acpcap 5 /tmp/test.wav   # 直接录 5 秒
-```
 
 ---
 
-# 十一、未解决：睡眠
-
-- 固件 FADT 只声明 **Modern Standby**（`LOW_POWER_S0_IDLE_CAPABLE = 1`），没有 S3
-- `pmset -g log` 显示 `Sleep/Wakes since boot = 0`
-- BIOS 里没有 S3 选项
-
-macOS 需要传统 S3 才能睡眠，无解。
-
----
-
-# 十二、最终配置参考
-
-## boot-args
-
-```
--amfipassbeta -vi2c-force-polling revpatch=sbvmm,cpuname nvfb=1 nvaccel=1 nvfbheads=4
--nvkmsnosmooth amfi_get_out_of_my_way=0x1 amfi=0x80 ipc_control_port_options=0 gfxrst=4
-mtkfe=native mtknativeif=1 nvrmacpibl=1 revcpu=1 nvfbhidpi=1
-```
-
-| 参数 | 作用 |
-|---|---|
-| `nvfb=1 nvaccel=1 nvfbheads=4` | NullMoth 显卡帧缓冲/加速 |
-| `nvrmacpibl=1` | **硬件背光** |
-| `gfxrst=4` | 关闭 WhateverGreen 的启动画面拷贝（防登录时 panic） |
-| `amfi=0x80` | 关闭 AMFI（加载未签名 kext） |
-| `mtkfe=native mtknativeif=1` | MediaTek Wi-Fi 走原生前端 |
-| `revpatch=sbvmm,cpuname` + `revcpu=1` | RestrictEvents：自定义 CPU 名称（见第十七节） |
-| `nvfbhidpi=1` | HiDPI「看起来像」尺寸（见第十八节） |
-
-> 跑码用的 `-v debug=0x100 keepsyms=1` 平时**不用**开。用 [`tools/boot-verbose/boot-verbose.sh`](tools/boot-verbose/boot-verbose.sh) 一句话开关：
-> `./boot-verbose.sh on|off|status|persist`，其中 `persist` 会把当前值写进 config 并从 `NVRAM → Delete` 移除。
-
-## kext（35 条，按加载顺序）
-
-```
-Lilu → AMFIPass → AppleMCEReporterDisabler → BrightnessKeys → ECEnabler
-→ NVMeFix → RealtekRTL8111 → RestrictEvents → VirtualSMC → SMCBatteryManager
-→ SMCLightSensor → USBToolBox → UTBDefault → VoodooI2C(+PlugIns) → VoodooI2CHID
-→ VoodooPS2Controller(+PlugIns) → WhateverGreen → NVRM → NVRMFB → NVRMAGDC
-→ NVAccel → WTLWireless → WTLWireless.Native → WTLWireless.Bt
-→ BlueToolFixup → LegionBtFix → AppleALC → SimpleHDA
-```
-
-## ACPI
-
-```
-Add:    SSDT-EC.aml, SSDT-PLUG-ALT.aml, SSDT-USB-Reset.aml, SSDT-USBX.aml,
-        SSDT-XOSI.aml, SSDT-AC.aml
-Patch:  _OSI → XOSI, _PSR → XPSR, _Q20 → XQ20
-```
-
-## NVRAM（7C436110-AB2A-4BBB-A880-FE41995C9F82）
-
-```
-boot-args                          见上
-bluetoothExternalDongleFailed      <00>
-bluetoothInternalControllerInfo    <0000000000000000000000000000>
-4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:revcpuname
-                                   "AMD Ryzen 9 9955HX 16-Core Processor"
-```
-
-## 引导：把 1401 的 DEBUG 构建换成官方 RELEASE
-
-1401 生成的 EFI 里，`OpenCore.efi` 是 **DEBUG 构建**（`872,448` 字节，版本串 `DBG-109-2026-10-19`）。它会在读 config **之前**先往屏幕上打十几行 `OC:` 横幅：
-
-```
-OC: Starting OpenCore...
-OC: Loaded configuration of 62798 bytes
-OCS: Missing key Base, context <Patch>!
-OC: Watchdog status is 0
-```
-
-这些行来自 OpenCore 自己的初始化代码，**config 里的 `Misc → Debug → Target` 管不到**（`Target` 要等日志系统初始化后才生效，那已经是第 15 行之后的事了）。想彻底去掉只有换 RELEASE 构建：
-
-```
-1. 下载 OpenCore-1.0.8-RELEASE.zip，取 X64/EFI/OC/OpenCore.efi（626,688 字节）
-2. 同版本的 BOOTx64.efi / OpenRuntime.efi / OpenCanopy.efi / ResetNvramEntry.efi 一起换
-   （版本不一致会被拒载，这一组要整组换）
-3. 换之前跑一遍 ocvalidate，把 config 修干净
-```
-
-`Misc → Debug → Target` 的位含义（顺带记一下）：
-
-| 位 | 去哪 |
-|---|---|
-| `0x01` | 日志文件 |
-| `0x02` | **屏幕 console** |
-| `0x04` | DataHub |
-| `0x08` | 串口 |
-| `0x40` | 文件（非易失） |
-
-本机用 `65`（`0x41` = 文件 + 日志，关掉屏幕）。换成 RELEASE 后，`opencore-*.txt` 里只剩下 boot.efi 自己写的 `AAPL:` 行。
-
-整套替换脚本见 [`tools/oc-release-swap/install.sh`](tools/oc-release-swap/install.sh)（会先备份整个 `EFI` 再动手，并生成 `rollback.sh`）。
-
----
-
-# 十三、踩坑清单（速查）
-
-| 症状 | 原因 | 解决 |
-|---|---|---|
-| 软件更新"未能准备更新" | 显卡驱动没 park、GPU BAR 太大 | 1401 的「Prepare this Mac for Tahoe」 |
-| 安装卡在"不到一分钟" | 同上 | 同上 |
-| 26 有鼠标没画面 | NVIDIA 驱动没进内核集合 | 内核集合必须在 26 内部构建（见第二节） |
-| 改配置里的 boot-args 不生效 | NVRAM Add 不覆盖已有值 | 同时在 `NVRAM → Delete` 登记 |
-| kext 加了却不在 26 上加载 | `MinKernel` 写成了 26.x | 用 Darwin 版本 25.0.0 |
-| Wi-Fi 只有 `en1` 以太网 | 缺 `mtkfe=native mtknativeif=1` | 加 boot-args |
-| 蓝牙 5 秒后自动关 | 缺两个 NVRAM 键 / 缺 LegionBtFix | 见第五节 |
-| OC 菜单里没有 Windows | `BlessOverride` 为空 | 加 `\EFI\Microsoft\Boot\bootmgfw-orig.efi` |
-| `Misc → Entries` 报路径无效 | Entries 只收 UEFI 设备路径 | 改用 `BlessOverride` |
-| 26 上没声音 | AppleHDA 被移除 | SimpleHDA + AppleALC + layout 11 |
-| 麦克风只有噪音 | 麦克风在 AMD ACP6x 上，不在 ALC245 codec | 自研 ACP6x PDM 驱动（见第十节） |
-| Ubuntu 装完后 macOS 卡在 `Halting on critical error` | `EFI/Boot/bootx64.efi` 被 Ubuntu 的 shim 覆盖，`boot.efi` 由 GRUB 拉起 | 把 `bootx64.efi` 换回 OC（24,576 B），并用 `OpenLinuxBoot` 直启 |
-| OC 报 `Prelinked injection ... - Invalid Parameter` | ① kext 缺 `_kmod_info`；② `Info.plist` 缺 `com.apple.iokit.IOPCIFamily` / `com.apple.kpi.unsupported` | 手写 `_kmod_info`；依赖抄能正常注入的 kext |
-| 装了自己的 kext 后开机直接断电（无 panic） | `start()` 里写 ACP 寄存器 / 写 PTE 表，ACP 未就绪时触发机器检查 | 硬件动作全部挪到用户态方法里触发 |
-| OpenLinuxBoot 条目报 `LNX: ... not found` | BLSpec `.conf` 被放到了 ESP 上 | 只放 ext4 根（`/loader/entries/`） |
-| Siri 显示"连接麦克风"，但录音/听写都正常 | Siri 只认 transport `'bltn'` 且数据源为 `'imic'` 的设备 | HAL 插件必须提供 `'dsrc'` 数据源控件（见第十节） |
-| 处理器名称显示 `16-Core Intel Xeon W` 或 `Unknown` | 名字来自 Apple 的 SMBIOS 131 号表（无 AMD 条目） | 用 RestrictEvents：`revpatch=…,cpuname` + `revcpu=1` + NVRAM `revcpuname`（见第十七节） |
-| 重启后亮度不恢复（面板总是最亮） | 驱动不保存亮度；且 `brightness` 参数写了不生效，真正生效的是 `linear-brightness` | 读写 `linear-brightness` + 两个 LaunchDaemon（见第三节「持久化」） |
-| OC 菜单突然多出 Recovery / `1401:` 工具条目 | 1401 写配置时重置了 `HideAuxiliary`（且它会新装两个工具，默认非辅助） | `HideAuxiliary = true`，并把工具条目的 `Auxiliary` 设为 `true` |
-| Wi-Fi 保存过的网络连不上（一直转圈后失败） | 旧的保存状态（密码/PMK/私有 MAC）与当前驱动不符 | 系统设置里**忘记此网络**后重新连接；必要时关闭「私有 Wi-Fi 地址」 |
-| 蓝牙连一会儿自己关闭又打开 | 固件加载器 0.2.2 的重置循环 bug（bluetoothd 反复 SIGBUS 崩溃） | 升到 **0.2.4+**（0.2.3 修自动关闭、0.2.4 修重置循环；0.15.0 起并进 `WTLWireless.Bt`） |
-| iPhone 个人热点在 Wi-Fi 菜单里点了没反应 / 报找不到网络 | 旧版本（无 AWDL）：菜单那条是**连续互通热点**，且 iPhone 的 5 GHz 热点 airportd 看不见 | 装含 PR #17 的 AWDL 构建后直接可用；旧版本只能降到 2.4 GHz，脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh) |
-| Wi-Fi 扫描很慢 / 部分网络看不到 | `setCOUNTRY_CODE` 被驱动"只记录不执行"，区域码停在 `XZ`，DFS 频道只能被动扫描 | 路由器 5GHz 固定到 36–48 或 149–161（避开 52–144） |
-| 硬断电后 `diskutil mount disk0s1` 报 `failed to mount`，但 `fsck_msdos` 说文件系统正常 | 多次硬断电留下 FAT 脏标记 | `sudo diskutil repairVolume disk0s1` 再挂载；文件系统本身没坏 |
-| 自己编的 kext 注入 `Success`、`probe`/`start` 都过了，设备却始终不出现 | 手工链接（CLT + MacKernelSDK + 手写 `_kmod_info`）出的二进制在 `IOHIDDevice` 这层行为不稳定，同一份二进制两次开机结果不同 | 装完整 Xcode 用 `xcodebuild` 出二进制；没有 Xcode 时不要在这条路上继续猜 |
-| 升级系统后 Wi-Fi 没菜单、蓝牙反复崩 | 前端 ABI 白名单没匹配当前构建；`LegionBtFix` 版本也没跟上 | 换 `WTLWireless` 0.15.0（三条 kext，主体在插件前）+ `LegionBtFix` 0.3.0 |
-| 「显示器」里除了默认尺寸都很模糊 | 那些是 1× 缩放；HiDPI 需要整倍 2× 光栅 | 选不带宽「（低分辨率）」的条目，或装 BetterDisplay |
-| 加了 `nvfbhidpi=1` 但没效果 | OpenCore 只写不存在的键，boot-args 被旧值占着 | 把 `boot-args` 加进 `NVRAM → Delete`，或用 `sudo nvram boot-args=...` |
-| 关机变重启 | 已排除 WOL / USB 唤醒 / PMEE / RTC；**拔掉外接 USB 设备即可正常关机** | 待查（USB 设备在 S5 的远程唤醒）；驱动 2.9 修了 #488，待复测 |
-| 开机前固定十几行 `OC:` 横幅，改 `Target` 无效 | 1401 的 `OpenCore.efi` 是 DEBUG 构建，横幅在日志系统初始化之前打印 | 换官方 1.0.8 RELEASE（见第十二节） |
-| `Target` 改了屏幕还在打日志 | `0x02` 位才是屏幕输出；只改日志级别、或者改的是文件位都没用 | `Target = 65`（`0x41`：文件 + 日志，屏幕关） |
-| `ocvalidate` 报 `Missing key Base, context <Patch>!` | `ACPI → Patch` 条目缺 `Base` / `BaseSkip` | 补两个键（值为空串 / 0） |
-| `ocvalidate` 报注释含非法字符 | `Kernel → Add` 的 `Comment` 里有中文 | 注释改 ASCII，`ocvalidate` 要求 `No issues found` 再重启 |
-| 默认图标样式下部分系统图标有残影 | 玻璃质感图标的图层/图集渲染错位；3.1 仍未修（不是 #363） | 图标与小组件样式切「透明」可绕过 |
-| `Reset NVRAM` / `Recovery` 从菜单**彻底消失**，按空格也不出现 | 停用了 `ResetNvramEntry.efi` 驱动（这是彻底移除），而不是设 `HideAuxiliary` | 驱动改回 `Enabled=true`，用 `HideAuxiliary=true` 隐藏（按空格可见） |
-| 1401 做 USB 映射后只剩一个 USB-A 能用 | 它用类名（`AppleUSB20XHCIPort`）当端口键，同控制器第二个端口被覆盖 | 手工改成 `HS01/SS01/HS02/SS02` 并补全端口（见第十五节） |
-
----
-
-# 十四、参考项目
-
-| 项目 | 用途 |
-|---|---|
-| [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) | **同板同 CPU 的上游**（MIT）：EC 寄存器地图、`ECFanPMIO` 的 `kern.ecfan*`/`kern.cppc*` 接口、`fan` CLI 与曲线思路；第二十二节的风扇与限频建立在这份数据上 |
-| [nullmoth/1401](https://github.com/nullmoth/1401) | NVIDIA 黑苹果一键工具（含 Tahoe 升级准备） |
-| [nullmoth/nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver) | NVIDIA Metal 驱动 |
-| [watchthelight-labs/WTLWireless](https://github.com/watchthelight-labs/WTLWireless) | MT7925 Wi-Fi 驱动 + 原生菜单 + 蓝牙固件（0.15.0 三合一） |
-| [watchthelight-labs/WTLLegionBtFix](https://github.com/watchthelight-labs/WTLLegionBtFix) | bluetoothd 补丁（0.3.0，按指令窗口匹配） |
-| [laobamac/SimpleHDA](https://github.com/laobamac/SimpleHDA) | 在 Tahoe 上恢复 AppleHDA |
-| [acidanthera/AppleALC](https://github.com/acidanthera/AppleALC) | 音频 layout |
-| [acidanthera/BrcmPatchRAM](https://github.com/acidanthera/BrcmPatchRAM) | BlueToolFixup |
-| [NevetScar/acp6x-omen-dkms](https://github.com/NevetScar/acp6x-omen-dkms) | 同款机器的 Linux ACP6x 麦克风补丁（macOS 用不了，但寄存器序列与 DMI 绕过是蓝本） |
-| [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) | **本机内置麦克风的 macOS 驱动**（kext + HAL 插件，本文第十节的代码） |
-| [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) | **本机 GPU 温度的 macOS 驱动**（读 Blackwell THERM，发布 `TG0D`/`TG0P`，本文第二节的代码） |
-| [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) | **关机断电修复 kext**（PM 树 + `systemWillShutdown`，本文第二十节的代码） |
-| [shubhambanekar/LatSOFAudio](https://github.com/shubhambanekar/LatSOFAudio) | Intel SOF 版 HAL 插件；`ARCHITECTURE.md` 里「Siri's microphone gate」一节解释了 `'imic'` 门槛 |
-| [DexterSLamb/CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) | 同上（Comet Lake 版），kext 用 `IODMACommand` + 用户态 `IOConnectMapMemory64` 的写法可抄 |
-
----
-
----
-
-# 十五、USB 端口映射
+# 十一、USB 端口映射
 
 ## 为什么需要
 
@@ -1103,198 +947,7 @@ python3 usb-test.py --map    # 打印映射表
 
 ---
 
-# 十六、驱动版本管理
-
-## 当前版本
-
-| 驱动 | 版本 | 来源 |
-|---|---|---|
-| NullMoth NVIDIA（NVRM/NVRFB/NVAccel/NVRMAGDC） | **3.1** | `nullmoth/nvidia-macos-driver` |
-| NMXAudio（驱动自带音频） | 1.0.0 | 同上 |
-| WTLWireless（Wi-Fi 核心） | **0.15.0** | `watchthelight-labs/WTLWireless` |
-| WTLWireless.Native（原生前端，插件） | **0.15.0** | 同上 |
-| WTLWireless.Bt（蓝牙固件，插件） | **0.15.0** | 同上 |
-| BlueToolFixup | 2.7.2 | Acidanthera（BrcmPatchRAM） |
-| LegionBtFix | **0.3.0** | `watchthelight-labs/WTLLegionBtFix` |
-
-## 为什么要盯着版本
-
-本机的蓝牙曾经"连一会儿自己关闭又打开"，崩溃报告显示 `bluetoothd` 反复 **SIGBUS**（`TxLoop` 线程），根因是 **MtkBt 0.2.2 的重置循环 bug**。而 0.2.3 / 0.2.4 的更新说明正是：
-
-- 0.2.3 —「Fixes Bluetooth turning itself off after a restart」
-- 0.2.4 —「Stops a reset loop that could freeze USB input」
-
-**驱动的更新说明往往就是正在发生的 bug**，症状对上了就该升级。
-
-## 检查更新（`github.com` 打不开时用 API）
-
-```bash
-for repo in \
-  watchthelight-labs/WTLWireless \
-  watchthelight-labs/WTLLegionBtFix \
-  nullmoth/nvidia-macos-driver ; do
-  echo "== $repo"
-  curl -s "https://api.github.com/repos/$repo/releases/latest" \
-    | grep -E '"tag_name"|"published_at"' | head -2
-done
-```
-
-## 更新方法（kext 类）
-
-1. 下载新版本，解压出 `*.kext`
-2. 备份旧版：`mv EFI/OC/Kexts/X.kext EFI/OC/Kexts/X.kext.bak-<旧版本>`
-3. 复制新版到 `EFI/OC/Kexts/`
-4. **`config.plist` 不用改** —— 只要 `BundlePath` 和 `ExecutablePath` 与之前一致
-5. 重启验证
-
-## 已知的"等上游"问题
-
-| 问题 | 跟踪 |
-|---|---|
-| 应用图标渲染异常 | `nullmoth/nvidia-macos-driver` issue #89（`icons-test1` 测试插件未进正式版；3.1 仍复现） |
-| GPU 温度不进 `PerformanceStatistics` | 驱动硬编码 TSENS `0x20460`（Blackwell 上返回 `0xbadf1100` 哨兵），要改 `NVAccel` 本身；本机已用自研 kext 绕过，见第二节「GPU 温度」 |
-| Wi-Fi 区域码停在 `XZ`，DFS 扫描慢 | 驱动 `setCOUNTRY_CODE` 只记录不执行，无 boot-arg 可设 |
-| WPA3-SAE / 企业级 802.1X / AWDL | 驱动功能缺口 |
-
----
-
-# 十七、关于本机显示的名称：CPU
-
-装好之后「系统报告 → 硬件 → 处理器名称」显示的是：
-
-```
-Processor Name: 16-Core Intel Xeon W
-```
-
-而真实 CPU 是 `AMD Ryzen 9 9955HX 16-Core Processor`。
-
-## 原因：Apple 专有的 SMBIOS 131 号表
-
-`PlatformInfo → Generic → ProcessorType` 对应的不是标准 SMBIOS 的处理器字符串，而是 **Apple 专有的 131 号表**。macOS 用「处理器类型 + 核心数」查这张表生成名字：
-
-```
-<0F01> 16 cores → "16-Core Intel Xeon W"
-```
-
-苹果从没用过 AMD CPU，所以表里**没有 AMD 名称**。而且：
-
-- 设为 `0`（自动）时，OpenCore 对 AMD（family F）推断出的就是 `0x0F01`
-- 设为表里没有的值（如 `65535`）→ 显示 `Unknown`
-- 改 `UpdateSMBIOS = false` 风险太高（会丢机型身份）
-
-所以**靠 SMBIOS 这条路走不通**。
-
-## 解法：RestrictEvents 的 CPU 名称补丁
-
-[RestrictEvents](https://github.com/acidanthera/RestrictEvents)（本机已装）支持运行时替换 CPU 品牌字符串：
-
-| 参数 | 作用 |
-|---|---|
-| `revpatch=…,cpuname` | 允许自定义 CPU 名称 |
-| `revcpu=1` | 启用品牌字符串补丁 |
-| `revcpuname=<名称>` | 自定义名称（最多 48 字符） |
-
-### 注意：名称带空格不能写进 boot-args
-
-boot-args 用空格分隔，带空格的值会被截断。所以名称要走 **NVRAM 变量**：
-
-```
-NVRAM → Add → 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:revcpuname
-                 = "AMD Ryzen 9 9955HX 16-Core Processor"
-```
-
-最终配置：
-
-```
-boot-args:  ... revpatch=sbvmm,cpuname revcpu=1
-NVRAM:      4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:revcpuname
-```
-
-### 生效条件
-
-OpenCore 的 `NVRAM → Add` **只写不存在的键**。如果 `boot-args` 已在 NVRAM 里，新的值不会写入 —— 要么把它加进 `NVRAM → Delete` 先删再写，要么手动清一次 NVRAM（本机用的是后者：开机时按空格 → Reset NVRAM）。
-
-清 NVRAM 不影响 OpenCore 自己注册的启动项（`LauncherOption`），也不影响固件里的 Windows 启动项。
-
----
-
-# 十八、HiDPI 与显示缩放
-
-## 开启方法
-
-两步（缺一不可）：
-
-**① boot-arg `nvfbhidpi=1`**
-
-```bash
-# 写 NVRAM（立即生效）
-cur=$(nvram boot-args | sed 's/^boot-args[[:space:]]*//')
-sudo nvram boot-args="$cur nvfbhidpi=1"
-```
-
-同时要写进 config（`NVRAM → Add → boot-args`），并且把 `boot-args` 加进 `NVRAM → Delete` ——
-否则 OpenCore 的"只写不存在的键"规则会让它下次启动就丢失。
-
-**② 驱动要 2.6.3 或更新**
-
-2.6.3 的 #354 把 scaled 模式标记为 `kDisplayModeValidForHiResFlag`，「看起来像」尺寸才出现在「显示器」里（现在用 3.1，照样生效）。
-
-## 生效验证
-
-```bash
-sudo log show --last boot --predicate 'eventMessage CONTAINS "nvfbhidpi"' | head -3
-```
-
-正常输出：
-
-```
-NVRM-fb: nvfbhidpi: scaled desktops up to 5120x3200 on a 2560x1600 raster
-```
-
-## 本机能用的 HiDPI 尺寸（2560×1600 面板）
-
-macOS 的 HiDPI 要求**像素 = 逻辑 × 2**，所以只有整倍光栅可用：
-
-| 逻辑尺寸 | 像素 | 清晰度 |
-|---|---|---|
-| **1280×800** | 2560×1600 | ✅ 原生 2×，最清晰 |
-| 1024×640 | 2048×1280 | ✅ 2× |
-| 800×600 | 1600×1200 | ✅ 2× |
-| 800×500 | 1600×1000 | ✅ 2× |
-| 1440×900 / 1680×1050 | 需要 2880×1800 / 3360×2100 | ❌ 驱动尚未暴露 scaled 模式 |
-
-## 列表里怎么分辨
-
-「显示器」里的条目：
-
-- 不带后缀的（如 `1280 × 800（默认）`）= **HiDPI，清晰**
-- 带「（低分辨率）」的 = **1×，模糊**
-
-可以用这个工具直接列出系统实际提供的 HiDPI 模式（源码见下）：
-
-```bash
-clang -O2 -o modes modes.c -framework CoreGraphics -framework CoreFoundation && ./modes
-```
-
-输出形如：
-
-```
-HiDPI 1280x800 (像素 2560x1600)
-HiDPI 1024x640 (像素 2048x1280)
-HiDPI 数量: 9
-```
-
-## 想要中间尺寸怎么办
-
-| 方案 | 说明 |
-|---|---|
-| 用 1280×800 | 最清晰，UI 偏大 |
-| **BetterDisplay**（免费） | 建虚拟屏实现任意缩放的 HiDPI，代价是轻微延迟 |
-| 等驱动暴露 scaled 模式 | `nvfbhidpi` 已经允许 2× 桌面，但 macOS 列表里没有非整倍选项 |
-
----
-
-# 十九、触控板：为什么只能轮询
+# 十二、触控板：为什么目前保持 230 Hz 轮询
 
 ## 症状
 
@@ -1395,7 +1048,92 @@ NVRM-xnu: bar1: placing BAR1 8192 MB 0xfc0000000, BAR3 32 MB ..., root port wind
 
 ---
 
-# 二十、关机变重启：一个 kext 钩子，和三个被证伪的方向
+# 十三、电池状态与关于本机 CPU 名称
+
+## 电池与充电状态（`SSDT-AC`）
+
+HP 的 DSDT 里 `_PSR` 读的是一个永远不置位的 EC 字段（`R400`），所以要自己算。
+
+## SSDT-AC
+
+从 EC 的 `R830` bit15 推导交流电状态，并接管 `_Q20` 通知。
+
+## ACPI 重命名
+
+```
+ACPI → Patch:
+  _PSR → XPSR   （requires SSDT-AC.aml）
+  _Q20 → XQ20   （requires SSDT-AC.aml）
+ACPI → Add:
+  SSDT-AC.aml
+```
+
+验证：
+
+```bash
+pmset -g batt
+
+## 关于本机 CPU 名称（`RestrictEvents`）
+
+装好之后「系统报告 → 硬件 → 处理器名称」显示的是：
+
+```
+Processor Name: 16-Core Intel Xeon W
+```
+
+而真实 CPU 是 `AMD Ryzen 9 9955HX 16-Core Processor`。
+
+## 原因：Apple 专有的 SMBIOS 131 号表
+
+`PlatformInfo → Generic → ProcessorType` 对应的不是标准 SMBIOS 的处理器字符串，而是 **Apple 专有的 131 号表**。macOS 用「处理器类型 + 核心数」查这张表生成名字：
+
+```
+<0F01> 16 cores → "16-Core Intel Xeon W"
+```
+
+苹果从没用过 AMD CPU，所以表里**没有 AMD 名称**。而且：
+
+- 设为 `0`（自动）时，OpenCore 对 AMD（family F）推断出的就是 `0x0F01`
+- 设为表里没有的值（如 `65535`）→ 显示 `Unknown`
+- 改 `UpdateSMBIOS = false` 风险太高（会丢机型身份）
+
+所以**靠 SMBIOS 这条路走不通**。
+
+## 解法：RestrictEvents 的 CPU 名称补丁
+
+[RestrictEvents](https://github.com/acidanthera/RestrictEvents)（本机已装）支持运行时替换 CPU 品牌字符串：
+
+| 参数 | 作用 |
+|---|---|
+| `revpatch=…,cpuname` | 允许自定义 CPU 名称 |
+| `revcpu=1` | 启用品牌字符串补丁 |
+| `revcpuname=<名称>` | 自定义名称（最多 48 字符） |
+
+### 注意：名称带空格不能写进 boot-args
+
+boot-args 用空格分隔，带空格的值会被截断。所以名称要走 **NVRAM 变量**：
+
+```
+NVRAM → Add → 4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:revcpuname
+                 = "AMD Ryzen 9 9955HX 16-Core Processor"
+```
+
+最终配置：
+
+```
+boot-args:  ... revpatch=sbvmm,cpuname revcpu=1
+NVRAM:      4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102:revcpuname
+```
+
+### 生效条件
+
+OpenCore 的 `NVRAM → Add` **只写不存在的键**。如果 `boot-args` 已在 NVRAM 里，新的值不会写入 —— 要么把它加进 `NVRAM → Delete` 先删再写，要么手动清一次 NVRAM（本机用的是后者：开机时按空格 → Reset NVRAM）。
+
+清 NVRAM 不影响 OpenCore 自己注册的启动项（`LauncherOption`），也不影响固件里的 Windows 启动项。
+
+---
+
+# 十四、关机变重启：自研 `S5UsbKill.kext`
 
 ## 症状
 
@@ -1507,103 +1245,9 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 - `tools/s5usb/{install.sh,prw-off.sh,usb-toggle.sh,verify.sh,read-fadt.sh}`：ACPI 路线留下的工具，留着当反面教材和取证脚本
 - 补丁代码单独成库：[s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 
-# 二十一、连续互通：AWDL 是谁写的、这台机器上哪些真的能用
-
-> 完整过程（每条被证伪的假设、日志、装机哈希、给上游的回复）见 [docs/连续互通攻关全过程-2026-12-05至12-08.md](docs/连续互通攻关全过程-2026-12-05至12-08.md)；按改动编号的技术记录见 `docs/连续互通-AWDL改动记录.md`。
-
-## 为什么必须动驱动
-
-watchthelight 的 `WTLWireless` 只做 Wi-Fi 与蓝牙，**没有 AWDL**（Apple Wireless Direct Link）：
-
-```bash
-# 装原版驱动时
-ifconfig awdl0                       # 不存在
-log show --last 2m | grep -i awdl    # Failed to match cached interface (role=awdl parent=(null)) err=45
-```
-
-而 AirDrop、接力、Sidecar、连续互通相机、Watch 解锁全部压在 AWDL 上——没有它，这些功能不是「慢」而是「根本没有路径」。
-
-**AWDL 的实现不是我们写的**：本体来自 KSLengYu 的 PR #17（`bbbeb1c`，基于 WTLWireless 0.15.5），后来整体换到作者自己的 `awdl-full-test` 分支（`9558b3b`）。本机做的是集成与排障：确认 ABI 并用 `ABI=25G332 ./build.sh` 构建（仓库没有 `abi/25G342`，守卫按 XNU 匹配）、把驱动注入进 OpenCore、补 BLE 侧两个补丁（`BtLeDlFix` / `BtRpaFix`），以及逐项验证下面的能力表。
-
-## 八个阶段（每个都是「先加计数器，再改代码」）
-
-> 下表的 1–4、7–8 落在 AWDL 与编码路径里（上游 PR #17 + 本地补丁，编号见 `docs/连续互通-AWDL改动记录.md`）；第 5 项是蓝牙栈、第 6 项是用户态垫片，两者都不改驱动。
-
-| 阶段 | 现象 | 真根因 | 修法 |
-|---|---|---|---|
-| 1 | AirDrop 只发不收，`MtkAwdlPeers = none` | MIF 在信道 44 发，iPhone 的 PSF 在 149 | `opAwdlSetState` 跟随基础设施信道下 `awdl_set_state`（`mtkawdlforce=1` 留作逃生口） |
-| 2 | peer 表空、BA 建不起来 | BA 帧不注册 peer | `rxAwdlCheck` 里兜底 `noteAwdlPeer` |
-| 3 | 停泊期收不到数据 | RX 过滤（`snif 0/0`） | 打开 promisc |
-| 4 | 发现期偶发失败 | iPad 的 PSF 序列里 slot 8 会去信道 6 | 每 4 个 dwell 用 80–100 ms ROC 去 6（默认关，`mtkawdlch6=1` 打开） |
-| 5 | 反向发现（设备看不到 Mac） | 不是驱动，是 `bluetoothd` 的 BLE 广播栈不启动 | `BtLeDlFix` 补丁（当前 1.4.0） |
-| 6 | 连续互通相机不工作（`32033 / -536870186`） | AMD 上 `VCHardwareSettingsMac` 的 `canDoHEVC/isGVA/…` 全 0、`VCVideoRuleCollectionsRemoteCameraMac` 为 nil | `caps.dylib` 只改 5 个能力位（**不**伪造 `usable/magic`——伪造会在第二次切换时冻结） |
-| 7 | 无线 Sidecar 每几秒整体冻结 ~1 s | `SidecarFix-Xe` 的 `cpu420` 路径在 2732×2048 下 `IOSurfaceLock` 平均 14 ms/帧，超 16.6 ms 预算 | `SIDECARFIX_MODE=native420`（WindowServer 直接出 420f）+ x264 threads=4 |
-| 8 | AP 不在 149 时 UC/Sidecar「一秒一卡」 | `awdlService()` 每个 dwell 都赴社交信道 149（作者 AP 在 149，所以他自己看不到） | 31/32 dwell 留守本信道，1 个做发现（ROC 25→10 次/s） |
-
-**最关键的一次误判**：把 BLE 广播问题当成驱动问题查了两天。实际 `CoreBluetooth` 假广告（只有名字 14 字节）也扫不到、`bluetoothd` 零报错 —— 说明帧没出蓝牙控制器，与 AWDL 代码无关。
-
-## 换上游基线才是生产力的开始
-
-自研 fork 能把链路跑起来，但传输只有 ~100 KB/s；换到 `awdl-full-test` 后直接 30–45 MB/s（同一台 iPhone、同一个文件）。教训：**自研 fork 用来定位，日常用上游基线**。
-
-## 现状（2026-12-12）
-
-| 能力 | 状态 |
-|---|---|
-| AirDrop Mac→设备 | ✅ 30–45 MB/s |
-| AirDrop 设备→Mac | ✅ |
-| 通用控制 | ✅（AP≠149 补丁后不再一秒一卡） |
-| Sidecar 有线 | ✅（含特效、桌上视角） |
-| Sidecar 无线 | ✅ 50–58 fps（`native420` + x264 threads=4，`gap_max` 44–70 ms） |
-| 连续互通相机 | ✅（`caps.dylib` 五能力位 + `usable/magic`） |
-| 相机特效 | ✅ 有线 / 无线都可连续切换 |
-| 桌上视角 | ✅ 有线 / 无线都有画面 |
-| 连续互通麦克风 | ✅ |
-| Apple Watch 解锁 | ✅（12-12 复测稳定） |
-| AirPlay 音频（iPhone→Mac） | ✅ 长播 ~12 min 0 断流 |
-| Sidecar 期间 AirDrop | ❌ 预期（单射频时分，断开 Sidecar 即恢复） |
-
-## 装机与验证
-
-```bash
-# 驱动（含 AWDL 的构建，含回滚）
-sudo bash wtl/awdl/install-awdl.sh install
-bash wtl/awdl/install-awdl.sh status
-
-# 关键：awdl0 / llw0 必须都在，且 MtkAwdlVif 里 grants/rocrx 在涨
-ifconfig awdl0 ; ifconfig llw0
-ioreg -rc WTLWirelessNative -w0 | grep -E "MtkAwdl(Vif|Peers|Data|DataTxs|Ba|Sync|ChanSeq)"
-
-# 反向发现（BLE）看这里：扫不到广告就先查 BLE 栈
-sudo bash wtl/awdl/install-btledlfix.sh install
-
-# 回滚
-sudo bash wtl/awdl/install-awdl.sh rollback
-```
-
-## 两个用户态垫片（不是驱动）
-
-AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个垫片：
-
-| 垫片 | 路径 | 作用 | 回退 |
-|---|---|---|---|
-| 相机能力位 | `~/Library/DSH/caps.dylib` | 只把 `VCHardwareSettingsMac` 的 5 个能力位改 1，让 `AVCMediaStreamNegotiator` 不再以 `32033/-536870186` 失败；**不要**再伪造 `usable/magic`（12-09 起改成 caps-only） | `launchctl unsetenv DYLD_INSERT_LIBRARIES` + 卸载 `com.dsh.camera-caps` |
-| Xe 编码 | `/Library/GPUBundles/SidecarFixXe/libxevencvt.dylib` | `SIDECARFIX_MODE=native420`、`CRF15/30M`、`threads=4`，把采集从 `cpu420` 换成原生 420f | `launchctl setenv SIDECARFIX_MODE 420` |
-
-两者都由 `com.dsh.camera-caps` LaunchAgent 每 20 s 重新注入 `DYLD_INSERT_LIBRARIES`，所以重启或 `launchctl unsetenv` 后会在 20 s 内被它装回去 —— 这是有意的，避免一次误操作丢相机。
-
-判读要点：`awdl0` 在但 `Peers = none` → 发现层没通（先查信道与 peer 注册）；`DataTxs` 全是 `w18` → 单播被降级成广播；`MtkAwdlCh soc/tgt` 不一致 → 信道跟随没生效。
-
-## 已知边界（不是「再调调」能解决的）
-
-- **无线 Sidecar 50–58 fps**：2732×2048 下不到 60，轻微 judder；`x264 threads=8` 反而掉到 36–40 fps，已回退到 4。
-- **单射频时分**：Sidecar/相机大流量期间 AirDrop 不可用属预期（真 Mac 多信道可共存，这套驱动做不到）。
-- ~~Watch 解锁~~：早期不稳定归因于 BLE 广播栈 + AWDL info exchange，两者修完后 12-12 复测稳定。
-- ~~iPhone 5 GHz 个人热点~~：**已解决**——含 PR #17 的 AWDL 构建下，5 GHz 热点可直接从菜单加入。
-
 ---
 
-# 二十二、风扇曲线与 CPU 频率上限（已上线）
+# 十五、风扇曲线、CPU 频率上限与 EC 功耗墙
 
 > 这一节的寄存器地图、`sysctl` 接口与曲线思路**来自上游** [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）：同板 `103c:8f06`、同 CPU 9955HX。本机做的是 fork 修补 + 用户态策略 + 实测，**作者出处见本节末尾的致谢**。
 
@@ -1628,7 +1272,7 @@ AWDL 只解决链路；**相机**和**无线 Sidecar 的帧率**还各要一个�
 | `0xB7` | GPU 温度 | °C |
 | `0x40` | AC 状态 | bit0：插电 1 / 电池 0 |
 
-**证伪的**：`0x63` 倒计时（手动位保持 3 分钟不掉，恒 0）、`0x2C/0x2D` 写入口、WMI `WMAA/GM29`（macOS 下死锁）。功耗墙 `0x37/0x38` 只读到 0，macOS 下未验证可写，因此**没有启用**。
+**证伪的**：`0x63` 倒计时（手动位保持 3 分钟不掉，恒 0）、`0x2C/0x2D` 写入口、WMI `WMAA/GM29`（macOS 下死锁）。功耗墙 `0x37/0x38` 早期误判为只读，**2026-12-11 已实测可写并启用**（25/35/45 W 均在 ±0.5 W 内精准生效）。
 
 ## CPPC：频率上限怎么算
 
@@ -1712,26 +1356,160 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 
 ---
 
-# 二十三、后续计划
+# 十六、未解决：睡眠
 
-- [x] 内置麦克风：自研 ACP6x PDM 驱动已完成（kext + HAL 插件，见第十节，代码单独成库）
-- [ ] 麦克风进阶：双麦阵列波束成形/指向性（硬件是两只间距 2–3 cm 的 PDM 麦，互相关 0.96）、更稳的底噪估计
-- [x] GPU 温度：自研 `GPUTemp.kext` 读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 `TG0D`/`TG0P`（见第二节）
-- [ ] GPU 温度进驱动自己的 `PerformanceStatistics`：上游 `NVAccel` 硬编码 `0x20460`，要改驱动本体（偏移换成 `0xAD0A90` 即可解出，但改的是别人的代码）
-- [x] 风扇曲线与 CPU 频率上限：`ECFanPMIO.kext` + `fand` + `cpuctl` + `CPUctl.app` 已上线（上游 Zfan，见第二十二节）
-- [ ] 功耗墙（EC `0x37/0x38`）：本机只读为 0，macOS 下写入未验证，暂不启用
-- [x] 关机断电：`S5UsbKill.kext`（PM 树 + `systemWillShutdown` + 清 PME/D3hot），见第二十节
-- [ ] 图标残影：默认（玻璃）图标样式的图层渲染错位，3.4.1 未修；上报材料已备
-- [ ] 非整倍 HiDPI：`nvfbhidpi=1` 已允许 2× 桌面，但驱动未把 scaled 模式暴露给 macOS
-- [ ] 亮度持久化：PR #312 在本机不生效，继续用自建 LaunchDaemon（见第三节）
-- [x] AirDrop / AWDL：上游 PR #17 基线下全部可用（AirDrop 双向、通用控制、相机、无线 Sidecar 50–58 fps、相机特效、无线桌上视角），见第二十一节
-- [x] Apple Watch 解锁：`BtRpaFix` + `BtLeDlFix` 后正常，12-12 复测稳定
-- [ ] 触控板跟手：AMD GPIO 中断模式跑不通（多次改动均卡死在启动末尾），目前靠 230 Hz 轮询；两段式轮询的代码已写好但手工链接的二进制过不了 `IOHIDDevice`，需要先装完整 Xcode（见第十九节「重编 `VoodooI2CHID` 的尝试」）
+- 固件 FADT 只声明 **Modern Standby**（`LOW_POWER_S0_IDLE_CAPABLE = 1`），没有 S3
+- `pmset -g log` 显示 `Sleep/Wakes since boot = 0`
+- BIOS 里没有 S3 选项
+
+macOS 需要传统 S3 才能睡眠，无解。
 
 ---
 
-# 许可与免责
+# 十七、当前最终配置参考与驱动版本管理
 
-本文档仅为个人折腾记录，不提供任何 EFI 或驱动文件的分发。所有驱动请从各自官方仓库获取。
+## 1. 当前版本基线（2026-12-14）
 
-黑苹果涉及修改引导配置、降低系统安全设置（SIP/AMFI），请自行评估风险。
+| 驱动 / 组件 | 版本 | 来源 |
+|---|---|---|
+| NullMoth NVIDIA（`NVRM` / `NVRMFB` / `NVAccel` / `NVRMAGDC` / `NMXAudio`） | **3.4.1** | `nullmoth/nvidia-macos-driver` |
+| `WTLWireless`（Core + Native + Bt 三合一） | **0.15.5**（`awdl-full-test`） | `watchthelight-labs/WTLWireless`（PR #17） |
+| `BlueToolFixup` | 2.7.2 | Acidanthera（`BrcmPatchRAM`） |
+| `LegionBtFix` / `BtLeDlFix` / `BtRpaFix` | 0.3.0 / 1.4.0 / 0.2.0 | `watchthelight-labs` / KSLengYu |
+| `ACPCapture.kext` + `ACPMicPlugin.driver` | 1.0 | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
+| `GPUTemp.kext` | 1.0.0 | [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) |
+| `S5UsbKill.kext` | 1.0 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) |
+| `ECFanPMIO.kext` + `fand`/`cpuctl`/`CPUctl.app` | 0.2.9 / 3.x | Fork of [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
+| `caps.dylib` / `sidecar-fit` | v1.1 / v1.0 | [continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps) · [sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos) |
+
+## 2. boot-args（现行配置）
+
+```text
+debug=0x100 keepsyms=1 -amfipassbeta -vi2c-force-polling revpatch=sbvmm,cpuname
+nvfb=1 nvaccel=1 nvfbheads=4 gfxrst=4 nvrmacpibl=1
+mtkfe=native mtknativeif=1 mtkawdl=1
+nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1 revcpu=1
+```
+
+| 参数 | 作用 |
+|---|---|
+| `nvfb=1 nvaccel=1 nvfbheads=4` | NullMoth 显卡帧缓冲与加速 |
+| `nvrmacpibl=1` | 硬件背光 |
+| `nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1` | HiDPI、HDR 与非整倍渲染后备缓冲（240 Hz 内屏不开 `nvfbvrr=1`） |
+| `gfxrst=4` | 关闭 WhateverGreen 启动画面拷贝（防登录 panic） |
+| `-amfipassbeta`（配合 `AMFIPass.kext`） | 放宽 AMFI，允许第三方 kext 与用户态垫片加载 |
+| `mtkfe=native mtknativeif=1 mtkawdl=1` | MT7925 原生 Wi-Fi 前端 + AWDL |
+| `-vi2c-force-polling` | 触控板 230 Hz 轮询（规避 AMD GPIO 中断卡死） |
+| `revpatch=sbvmm,cpuname` + `revcpu=1` | RestrictEvents 自定义 CPU 品牌名 |
+
+> 跑码 `-v` 平时不开，可用 [`tools/boot-verbose/boot-verbose.sh`](tools/boot-verbose/boot-verbose.sh) 随时切换。`/Library/GPUBundles/nvmtl/nvrm610.conf` 仅保留原厂 5 行 + `NVMTL_NVENCVT=1`。
+
+## 3. ACPI 与 NVRAM
+
+```text
+ACPI Add:    SSDT-EC.aml, SSDT-PLUG-ALT.aml, SSDT-USB-Reset.aml, SSDT-USBX.aml,
+             SSDT-XOSI.aml, SSDT-AC.aml
+ACPI Patch:  _OSI → XOSI, _PSR → XPSR, _Q20 → XQ20
+
+NVRAM (7C436110-AB2A-4BBB-A880-FE41995C9F82):
+  boot-args                          见上
+  bluetoothExternalDongleFailed      <00>
+  bluetoothInternalControllerInfo    <0000000000000000000000000000> (必须 14 字节)
+NVRAM (4D1FDA02-38C7-4A6A-9CC6-4BCCA8B30102):
+  revcpuname                         "AMD Ryzen 9 9955HX 16-Core Processor"
+```
+
+## 4. 检查更新方法（API）
+
+```bash
+for repo in   watchthelight-labs/WTLWireless   watchthelight-labs/WTLLegionBtFix   nullmoth/nvidia-macos-driver ; do
+  echo "== $repo"
+  curl -s "https://api.github.com/repos/$repo/releases/latest"     | grep -E '"tag_name"|"published_at"' | head -2
+done
+```
+
+---
+
+# 十八、踩坑清单（速查）
+
+| 症状 | 原因 | 解决 |
+|---|---|---|
+| 软件更新"未能准备更新" | 显卡驱动没 park、GPU BAR 太大 | 1401 的「Prepare this Mac for Tahoe」 |
+| 安装卡在"不到一分钟" | 同上 | 同上 |
+| 26 有鼠标没画面 | NVIDIA 驱动没进内核集合 | 内核集合必须在 26 内部构建（见第三节） |
+| 改配置里的 boot-args 不生效 | NVRAM Add 不覆盖已有值 | 同时在 `NVRAM → Delete` 登记 |
+| kext 加了却不在 26 上加载 | `MinKernel` 写成了 26.x | 用 Darwin 版本 25.0.0 |
+| Wi-Fi 只有 `en1` 以太网 | 缺 `mtkfe=native mtknativeif=1` | 加 boot-args |
+| 蓝牙 5 秒后自动关 | 缺两个 NVRAM 键 / 缺 LegionBtFix | 见第七节 |
+| OC 菜单里没有 Windows | `BlessOverride` 为空 | 加 `\EFI\Microsoft\Boot\bootmgfw-orig.efi` |
+| `Misc → Entries` 报路径无效 | Entries 只收 UEFI 设备路径 | 改用 `BlessOverride` |
+| 26 上没声音 | AppleHDA 被移除 | SimpleHDA + AppleALC + layout 11 |
+| 麦克风只有噪音 | 麦克风在 AMD ACP6x 上，不在 ALC245 codec | 自研 ACP6x PDM 驱动（见第十节） |
+| Ubuntu 装完后 macOS 卡在 `Halting on critical error` | `EFI/Boot/bootx64.efi` 被 Ubuntu 的 shim 覆盖，`boot.efi` 由 GRUB 拉起 | 把 `bootx64.efi` 换回 OC（24,576 B），并用 `OpenLinuxBoot` 直启 |
+| OC 报 `Prelinked injection ... - Invalid Parameter` | ① kext 缺 `_kmod_info`；② `Info.plist` 缺 `com.apple.iokit.IOPCIFamily` / `com.apple.kpi.unsupported` | 手写 `_kmod_info`；依赖抄能正常注入的 kext |
+| 装了自己的 kext 后开机直接断电（无 panic） | `start()` 里写 ACP 寄存器 / 写 PTE 表，ACP 未就绪时触发机器检查 | 硬件动作全部挪到用户态方法里触发 |
+| OpenLinuxBoot 条目报 `LNX: ... not found` | BLSpec `.conf` 被放到了 ESP 上 | 只放 ext4 根（`/loader/entries/`） |
+| Siri 显示"连接麦克风"，但录音/听写都正常 | Siri 只认 transport `'bltn'` 且数据源为 `'imic'` 的设备 | HAL 插件必须提供 `'dsrc'` 数据源控件（见第十节） |
+| 处理器名称显示 `16-Core Intel Xeon W` 或 `Unknown` | 名字来自 Apple 的 SMBIOS 131 号表（无 AMD 条目） | 用 RestrictEvents：`revpatch=…,cpuname` + `revcpu=1` + NVRAM `revcpuname`（见第十三节） |
+| 重启后亮度不恢复（面板总是最亮） | 驱动不保存亮度；且 `brightness` 参数写了不生效，真正生效的是 `linear-brightness` | 读写 `linear-brightness` + 两个 LaunchDaemon（见第六节） |
+| OC 菜单突然多出 Recovery / `1401:` 工具条目 | 1401 写配置时重置了 `HideAuxiliary`（且它会新装两个工具，默认非辅助） | `HideAuxiliary = true`，并把工具条目的 `Auxiliary` 设为 `true` |
+| Wi-Fi 保存过的网络连不上（一直转圈后失败） | 旧的保存状态（密码/PMK/私有 MAC）与当前驱动不符 | 系统设置里**忘记此网络**后重新连接；必要时关闭「私有 Wi-Fi 地址」 |
+| 蓝牙连一会儿自己关闭又打开 | 固件加载器 0.2.2 的重置循环 bug（bluetoothd 反复 SIGBUS 崩溃） | 升到 **0.2.4+**（0.2.3 修自动关闭、0.2.4 修重置循环；0.15.0 起并进 `WTLWireless.Bt`） |
+| iPhone 个人热点在 Wi-Fi 菜单里点了没反应 / 报找不到网络 | 旧版本（无 AWDL）：菜单那条是**连续互通热点**，且 iPhone 的 5 GHz 热点 airportd 看不见 | 装含 PR #17 的 AWDL 构建后直接可用；旧版本只能降到 2.4 GHz，脚本见 [`tools/wifi/wifi-join.sh`](tools/wifi/wifi-join.sh) |
+| Wi-Fi 扫描很慢 / 部分网络看不到 | `setCOUNTRY_CODE` 被驱动"只记录不执行"，区域码停在 `XZ`，DFS 频道只能被动扫描 | 路由器 5GHz 固定到 36–48 或 149–161（避开 52–144） |
+| 硬断电后 `diskutil mount disk0s1` 报 `failed to mount`，但 `fsck_msdos` 说文件系统正常 | 多次硬断电留下 FAT 脏标记 | `sudo diskutil repairVolume disk0s1` 再挂载；文件系统本身没坏 |
+| 自己编的 kext 注入 `Success`、`probe`/`start` 都过了，设备却始终不出现 | 手工链接（CLT + MacKernelSDK + 手写 `_kmod_info`）出的二进制在 `IOHIDDevice` 这层行为不稳定，同一份二进制两次开机结果不同 | 装完整 Xcode 用 `xcodebuild` 出二进制；没有 Xcode 时不要在这条路上继续猜 |
+| 升级系统后 Wi-Fi 没菜单、蓝牙反复崩 | 前端 ABI 白名单没匹配当前构建；`LegionBtFix` 版本也没跟上 | 换 `WTLWireless` 0.15.0（三条 kext，主体在插件前）+ `LegionBtFix` 0.3.0 |
+| 「显示器」里除了默认尺寸都很模糊 | 那些是 1× 缩放；HiDPI 需要整倍 2× 光栅 | 选不带宽「（低分辨率）」的条目，或装 BetterDisplay |
+| 加了 `nvfbhidpi=1` 但没效果 | OpenCore 只写不存在的键，boot-args 被旧值占着 | 把 `boot-args` 加进 `NVRAM → Delete`，或用 `sudo nvram boot-args=...` |
+| 关机变重启 | 插着 USB 设备关机后 1–2 s 自启；本机 macOS 关机不调用 ACPI `_PTS` | 自研 [`S5UsbKill.kext`](https://github.com/Game-5040/s5usbkill-macos) 挂 PM 树清 PME + D3hot（见第十四节） |
+| 开机前固定十几行 `OC:` 横幅，改 `Target` 无效 | 1401 的 `OpenCore.efi` 是 DEBUG 构建，横幅在日志系统初始化之前打印 | 换官方 1.0.8 RELEASE（见第二节） |
+| `Target` 改了屏幕还在打日志 | `0x02` 位才是屏幕输出；只改日志级别、或者改的是文件位都没用 | `Target = 65`（`0x41`：文件 + 日志，屏幕关） |
+| `ocvalidate` 报 `Missing key Base, context <Patch>!` | `ACPI → Patch` 条目缺 `Base` / `BaseSkip` | 补两个键（值为空串 / 0） |
+| `ocvalidate` 报注释含非法字符 | `Kernel → Add` 的 `Comment` 里有中文 | 注释改 ASCII，`ocvalidate` 要求 `No issues found` 再重启 |
+| 默认图标样式下部分系统图标有残影 | 玻璃质感图标的图层/图集渲染错位；3.4.1 仍未修（不是 #363） | 图标与小组件样式切「透明」可绕过 |
+| `Reset NVRAM` / `Recovery` 从菜单**彻底消失**，按空格也不出现 | 停用了 `ResetNvramEntry.efi` 驱动（这是彻底移除），而不是设 `HideAuxiliary` | 驱动改回 `Enabled=true`，用 `HideAuxiliary=true` 隐藏（按空格可见） |
+| 1401 做 USB 映射后只剩一个 USB-A 能用 | 它用类名（`AppleUSB20XHCIPort`）当端口键，同控制器第二个端口被覆盖 | 手工改成 `HS01/SS01/HS02/SS02` 并补全端口（见第十一节） |
+| RTX 5070 12 GB 开 HiDPI 动画掉至 10.5 fps | NullMoth 3.4.1 页表操作慢 12.4×（`54.1 ms` vs RTX 5060 `4.37 ms`） | 等上游修复；切勿开 `NVK_HUGEPAGE=1`（花屏），日常可用 1× 或关闭台前调度（见第三、四节） |
+| 随航退回 `2560×1440` 黑边，或开边栏后永久模糊 | `WindowServer` 虚拟屏 `1x1 bounds` 死锁不发 `CGXDisplaysDidReconfigure` | 安装无界面 AppKit 守护 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos)（零 sudo 零重启，见第八节） |
+| 校园网漫游到 DFS ch 52 后 AirDrop 失败、随航断连 | 旧本地 `31/32` 调度补丁把空闲探测钉死在 ch 52，饿死 149 | 换回纯净上游 `awdl-full-test`（移除 `31/32`），跨信道时 iPhone 控制中心断开当前 AP 关联即可提速（见第八节） |
+
+---
+
+# 十九、参考项目与致谢
+
+| 项目 | 用途 |
+|---|---|
+| [**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) | **同板同 CPU 联合维护主仓库**（MIT）：EC 寄存器地图、Zfan 3.x、240 Hz HiDPI Override、GUI 安装器与大量联调验证 |
+| [nullmoth/nvidia-macos-driver](https://github.com/nullmoth/nvidia-macos-driver) · [nullmoth/1401](https://github.com/nullmoth/1401) | NVIDIA Metal / Blackwell NVENC 驱动与一键配置工具 |
+| [watchthelight-labs/WTLWireless](https://github.com/watchthelight-labs/WTLWireless) · [PR #17 / Issue #18](https://github.com/watchthelight-labs/WTLWireless/issues/18) | MT7925 Wi-Fi + 蓝牙三合一驱动；AWDL、蓝牙 BLE/RPA 修复与 `SidecarFix-NV` 来自 **KSLengYu** |
+| [watchthelight-labs/WTLLegionBtFix](https://github.com/watchthelight-labs/WTLLegionBtFix) · [acidanthera/BrcmPatchRAM](https://github.com/acidanthera/BrcmPatchRAM) | `LegionBtFix` 与 `BlueToolFixup` |
+| [laobamac/SimpleHDA](https://github.com/laobamac/SimpleHDA) · [acidanthera/AppleALC](https://github.com/acidanthera/AppleALC) | Tahoe AppleHDA 注入与 ALC245 layout |
+| [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) | 原创内置麦克风与 Siri 驱动（ACP6x PDM kext + HAL DSP 插件） |
+| [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) | 原创 Blackwell GPU 温度驱动（`TG0D`/`TG0P`） |
+| [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) | 原创关机断电修复 kext（xHCI PME + D3hot） |
+| [Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps) | 原创连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热） |
+| [Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos) | 原创随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护 |
+| [NevetScar/acp6x-omen-dkms](https://github.com/NevetScar/acp6x-omen-dkms) · [LatSOFAudio](https://github.com/shubhambanekar/LatSOFAudio) · [CmlSOFAudio](https://github.com/DexterSLamb/CmlSOFAudio) | Linux ACP6x 寄存器蓝本与 macOS HAL `'imic'` Siri 门槛参考 |
+
+---
+
+# 二十、后续计划与许可免责
+
+## 后续计划
+
+- [x] 内置麦克风与 Siri：自研 [`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos) 已完成
+- [x] GPU 温度：自研 [`gputemp-macos`](https://github.com/Game-5040/gputemp-macos) 已完成
+- [x] 关机断电：自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos) 已完成
+- [x] 风扇曲线、CPPC 限频与 EC 功耗墙（15–55 W）：基于上游 Zfan 已上线并实测验收
+- [x] 连续互通全家桶与硬件 NVENC 随航：纯净上游 `awdl-full-test` + NullMoth 3.4.1 NVENC 420（60 fps）+ 白名单 [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) + 原创 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos)（全屏/边栏/触控栏/Pencil 全通）
+- [x] 240 Hz 全档位 HiDPI 解锁（`nvfbhidpi=1 nvfbdsr=1` + Display Override）
+- [ ] **等待 NullMoth 上游修复 RTX 5070 12 GB 页表 12.4× 慢 Bug**（已整理对照复现报告 [docs/issue-5070-12gb-vaspace-12x.md](docs/issue-5070-12gb-vaspace-12x.md)）
+- [ ] **等待 NullMoth 上游修复玻璃图标残影**（3.4.1 仍复现）
+- [ ] 关注 AMD `1002:13C0`（`gfx1036`）核显社区进展（NullMoth `RDNA2iGPU` / `Cobalt64`）
+- [ ] 触控板跟手优化（需完整 Xcode 重编 `VoodooI2C` / `VoodooI2CHID`）
+- [ ] 麦克风进阶：双麦阵列波束成形/更稳的底噪估计
+
+## 许可与免责
+
+本文档仅为个人技术折腾记录，不提供任何 EFI 或闭源驱动分发；所有第三方驱动请从各自官方仓库获取。黑苹果涉及修改引导配置、降低 SIP/AMFI 安全策略，请自行评估风险。
