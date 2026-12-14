@@ -181,6 +181,22 @@
 确认 26 稳定运行几天后，可以删除旧系统并把空间并入 26（**不可逆**，删前请确认个人文件已备份）：
 
 ```bash
+# 1. 确认 disk2 是那个 134.2 GB 的旧系统容器
+diskutil list disk2
+
+# 2. 删除旧系统的整个 APFS 容器（含其中的 Time Machine 备份卷）
+sudo diskutil apfs deleteContainer disk2
+
+# 3. 把释放出来的连续空间并入 26 的容器（0 = 用满所有可用空间）
+sudo diskutil apfs resizeContainer disk1 0
+
+# 4. 验证
+diskutil list && df -h /
+```
+
+本机结果：26 的容器从 **53.7 GB 扩到 187.9 GB**，可用空间从 14 GB 变成 138 GB。
+
+> 注意：删除后就没有可回退的旧系统了，唯一救援介质是 1401 安装 U 盘和事先备份的 EFI。
 
 ---
 
@@ -223,6 +239,33 @@ OpenLinuxBoot.efi  69632 B   ← 直接发现内核 + initrd
 然后删掉手工的 `Misc → Entries`（指向 `\EFI\ubuntu\grubx64.efi` 的那条），OC 就会自己扫出 Linux 内核。想改条目名和图标，在 **ext4 根**写 BLSpec：
 
 ```bash
+# Ubuntu 里执行（/boot 在 ext4 根上）
+sudo mkdir -p /loader/entries
+cat <<EOF | sudo tee /loader/entries/ubuntu.conf
+title Ubuntu
+version 7.0.0-44-generic
+linux /boot/vmlinuz-7.0.0-44-generic
+initrd /boot/initrd.img-7.0.0-44-generic
+options root=PARTUUID=<你的 root 分区 PARTUUID> ro quiet splash
+EOF
+
+sudo cp /boot/efi/EFI/OC/Resources/image/Acidanthera/GoldenGate/Ubuntu.icns /.VolumeIcon.icns
+echo Ubuntu | sudo tee /.contentFlavour
+```
+
+四个坑：
+
+- **驱动条目要克隆完整字段**：手写 `Path/Enabled/LoadEarly/Arguments` 会被 `ocvalidate` 判 `Missing key Comment` / `HideVerbose`，`Serialisation returns 5 errors`；
+- **`RequestBootVarRouting` 在 1.0.8 里不存在**，写进 `Misc → Boot` 或 `Misc → Security` 都报 `No schema for ...`；
+- **BLSpec 只能放 ext4 根，不能放 ESP**：放 ESP 上 OC 会先读它、再去 ext4 找内核，日志里是 `LNX: /boot/vmlinuz-... not found`，条目必废；
+- **别动 `PickerAttributes` 的 `USE_VOLUME_ICON` 位**：macOS 条目的图标唯一来源就是 Preboot 里的 `.VolumeIcon.icns`，去掉这一位 macOS 图标会变回通用图标。
+
+还有一个容易误判的现象：在 Ubuntu 里**改过刷新率**之后 warm reboot，macOS 会卡 Logo 或直接 `Halting on critical error`；不改刷新率、或者改完**关机**（ACPI S5 真断电）就没问题。刷新率是 GPU/面板的运行时状态，不落盘，warm reset 不会复位它。
+
+### Windows 引导的两个坑
+
+- **`Misc → Entries` 只接受 UEFI 设备路径**，写文件路径会报"路径无效"。文件路径要用 `BlessOverride`。
+- 如果复制的 EFI 里 `BlessOverride` 是空的，Windows 就进不去（表现为 OC 菜单里没有 Windows 条目）。
 
 ## 引导：把 1401 的 DEBUG 构建换成官方 RELEASE
 
@@ -585,6 +628,21 @@ WTLWireless.kext
 
 ```bash
 kmutil showloaded | grep watchthelight
+# org.watchthelight.WTLWireless (0.15.5)
+# org.watchthelight.WTLWireless.Native (0.15.5)
+# org.watchthelight.WTLWireless.Bt (0.15.5)
+
+ioreg -r -c WTLWireless -l -w0 | grep -E '"MtkState"|"MtkFrontEndActive"|"MtkCountry"|"MtkChipName"'
+# MtkState = "W6 pass: en1 passing traffic"
+# MtkFrontEndActive = "native"
+# MtkChipName = "MT7925"
+```
+
+`MtkScan` 是驱动自己的扫描缓存，一行一个网络：`SSID/信道/RSSI/加密`，末尾带 `!` 表示**不可加入**（比如企业级 `wpa2!`）。
+
+### 版本与 ABI
+
+原生前端靠 `MtkNativeAbi` 做**白名单硬匹配**：`MtkNativeAbi` 里的 `Builds` 列出它认的系统构建，不匹配就拒绝加载（回退成以太网前端 `en1`，菜单消失）。本机 26.7.3（`25G342`）与 `25G332` 同内核 ABI（`xnu-12377.161.15.701.48~2`），驱动会回退到 `25G332` 正常运行；从源码编译 AWDL 构建时需指定 `ABI=25G332 ./build.sh`。
 
 ## 蓝牙：三件套 + 两个 NVRAM 键
 
@@ -842,6 +900,27 @@ kObjectID_DataSource_Input = 6
 ## 安装
 
 ```bash
+# 1) kext（需要先在 config.plist 的 Kernel → Add 里加一条）
+cd capture && ./build.sh
+sudo ../tools/install-capture.sh install     # 备份 config、逐文件校验、ocvalidate，失败自动回滚
+# 重启
+
+# 2) HAL 插件（不需要重启）
+cd ../plugin && ./build.sh
+sudo ./install.sh                            # 拷到 /Library/Audio/Plug-Ins/HAL/ 并重启 coreaudiod
+```
+
+验证：
+
+```bash
+ioreg -rc ACPCapture -l | grep -E 'writeBytes|dmaEnable|ticks'
+# 应该看到 writeBytes 在涨、dmaEnable=3、ticks 在涨；不动就说明 DMA 没起来
+
+system_profiler SPAudioDataType | grep -A3 "AMD ACP PDM"
+# 应该出现 AMD ACP PDM Microphone（2 通道 / 48000）
+
+sudo ./tools/acpcap/acpcap 5 /tmp/test.wav   # 直接录 5 秒
+```
 
 ---
 
@@ -1072,6 +1151,16 @@ ACPI → Add:
 
 ```bash
 pmset -g batt
+# Now drawing from 'AC Power'
+# -InternalBattery-0  77%; charging; 0:31 remaining present: true
+```
+
+> **macOS 26 上的表现和 15 有差异：**
+>
+> - ✅ **充电状态实时更新**：插拔充电器后，电量与充电状态立刻变化（15 上有约 60 秒轮询延迟）
+> - ⚠️ 但"**已连接电源适配器**"这个状态指示不再显示 —— `ioreg` 里 `ExternalConnected` 仍然是 `Yes`，只是系统 UI 不呈现
+>
+> 这是 26 上 `AppleSmartBattery` 行为变化带来的副作用，不影响实际充电。
 
 ## 关于本机 CPU 名称（`RestrictEvents`）
 
