@@ -147,3 +147,45 @@ Because `NVRMUserClient::esc` acquires a single global `_IOLockLock` for every i
 1. **BAR1 8 GB cap vs 12 GB VRAM (`bar1-resize-8gb`)**: On the smooth RTX 5060 8 GB, `VRAM (8151 MB) ≤ BAR1 (8192 MB)` so 100% of VRAM is CPU-visible via BAR1. On the RTX 5070 12 GB (`nvrm-rebar-max-mb = 16384`), `bar1-resize-8gb` caps BAR1 at `8192 MB`, leaving 4 GB of VRAM non-CPU-visible. Could GPU page tables (`NV50_MEMORY_VIRTUAL` / `MAP_MEMORY_DMA` / `FREE`) on a 12 GB card be allocated above the 8 GB BAR1 boundary (or taking a slower BAR2 / GSP RPC per-PTE update path) that an 8 GB card avoids?
 2. **Double VA allocation per texture**: `nvmtl_vk_image_create_typed` currently calls `nvkmd_nvrm_alloc_va` + `nvRmApiMapMemoryDma` **twice** per private image (once in `nvk_AllocateMemory`, once in `nvk_BindImageMemory2`), doubling the cost when VA ops are slow.
 3. **Diagnostic offer**: Happy to run any debug build, trace flag, or `NVRM` test you suggest on this RTX 5070 Laptop 12 GB (`10DE:2D18`) and compare directly against the same-model RTX 5060 8 GB (`10DE:2D19`).
+
+---
+
+## Update (2026-12-15) — Root Cause 100% Confirmed & 13× Fix Verified: 16 GB BAR1 (`static-bar1`)
+
+Hypothesis #1 (**8 GB BAR1 cap preventing Static BAR1 on 12 GB VRAM**) is now **100% confirmed**!
+
+### Additional Intermediate Findings
+Before testing 16 GB BAR1, we also tested:
+- `nvregdwords=RMInstLoc=0x01000001` (moving `GMMU PDE/PTE` to coherent sysmem): booted cleanly, `3200×2000` stayed at `46.5–54.5 ms` (and `MTLStorageModeShared` sysmem textures were also `50.8 ms`).
+- `getrusage` during 5× `3200×2000` showed `wall=277.6 ms, sys=242.2 ms, user=0.25 ms, nvcsw=0` (100% kernel busy time, zero sleeps).
+
+### Verified Fix: Keeping 16 GB BAR1 (`ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1`)
+Changing **only** OpenCore `UEFI.Quirks.ResizeGpuBars = 14`, `Booter.Quirks.ResizeAppleGpuBars = -1`, and adding `-nvrmkeepbar1` to `boot-args` (same macOS 26.7.3, same NullMoth 3.4.1 binaries, same stock `nvrm610.conf`):
+
+- **`ioreg` after reboot**:
+  ```text
+  "VRAM,totalMB" = 12231
+  "nvrm-bar1-firmware-mb" = 16384
+  "nvrm-bar1-mb" = 16384
+  "nvrm-rebar" = "on"
+  ```
+- **`NVRM` boot log**:
+  ```text
+  NVRM-xnu: bar1: PLACED — BAR1 16384 MB live at 0xf800000000
+  NVRM-xnu: gpu profile: Blackwell GB206, 3d 0xce97 copy 0xcab5 nvenc 0xcfb7 nvdec 0xcfb0, BAR1 16384 MB of 12231 MB VRAM -> scanout static-bar1
+  ```
+  *(Previously with 8192 MB BAR1 it logged `BAR1 8192 MB of 12231 MB VRAM -> scanout by-handle`.)*
+- **Same `3200×2000` Private Texture benchmark (`mtlb`)**:
+  ```text
+  iter 0: alloc=2.90 ms free=2.03 ms (total=4.93 ms)
+  iter 1: alloc=2.21 ms free=1.90 ms (total=4.10 ms)
+  iter 2: alloc=2.28 ms free=1.92 ms (total=4.20 ms)
+  ```
+  **`54.1 ms` → `4.10–4.20 ms` (13.0× faster — slightly faster than the control RTX 5060 8 GB at `4.37 ms`)!**
+
+### Takeaway & Feature Request for NullMoth
+On 12 GB+ GPUs (like RTX 5070 Laptop 12 GB `10DE:2D18` on hosts with a large 64-bit ACPI `_CRS` window), `NVRM::placeLargeBar1()` capping BAR1 at 8192 MB (`0x2000` / `1 << 33`) disables Static BAR1 (`scanout by-handle` instead of `scanout static-bar1`) and triggers a **12–13× regression** on every GPU VA / page-table alloc/map/free (`NV50_MEMORY_VIRTUAL` + `MAP_MEMORY_DMA` + `FREE`).
+
+Allowing `NVRM::placeLargeBar1()` to auto-grow BAR1 to **16 GB** when `VRAM > 8 GB` and the GPU's ReBAR capability mask advertises 16 GB (`bit 14 / 0x4000`) would:
+1. Completely eliminate the 12–13× VA/page-table regression out of the box on 12 GB / 16 GB cards;
+2. Let users keep OpenCore `ResizeAppleGpuBars = 0` so early `boot.efi` / `IOPCIFamily` retains a working low-memory boot progress bar before `NVRM` takes over (whereas the current `ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1` workaround causes the early boot progress bar to freeze/disappear until `NVRMFB` arms scanout).

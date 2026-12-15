@@ -3,7 +3,7 @@
 > **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
 > **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
 >
-> - **当前系统与驱动基线（2026-12-14）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1** · `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
+> - **当前系统与驱动基线（2026-12-15）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1**（16 GB Static BAR1 + 5 项安全缓存）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
 > - **本机原创独立开源组件**：
 >   - 内置麦克风与 Siri（ACP6x PDM DMA kext + HAL DSP 插件）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
 >   - Blackwell GPU 温度读取（SMC `TG0D`/`TG0P`）：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)
@@ -11,7 +11,7 @@
 >   - 连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热）：[Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps)
 >   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
 >   - AMD 触控板 GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳（146 Hz 零丢帧）：[Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)
-> - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 在 RTX 5070 12 GB 上的页表 12.4× 慢（致 HiDPI 动画掉帧）与玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
+> - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 默认玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)；RTX 5070 12 GB 页表 12.4× 慢与 HiDPI 卡顿已于 12-15 通过 16 GB Static BAR1 + 安全缓存 + Electron 零拷贝修复彻底根治）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
 
 ## 机器基线
 
@@ -27,14 +27,14 @@
 | 系统 / SMBIOS | macOS **26.7.3 (25G342)** / Darwin 25.6.0 · `MacBookPro16,2` |
 | 引导 | OpenCore **1.0.8 官方 RELEASE** |
 
-## 结果总览（2026-12-14 实测）
+## 结果总览（2026-12-15 实测）
 
 | 功能 | 状态 | 方案 |
 |---|---|---|
 | 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.4.1**（内置 Blackwell NVENC） |
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon/Watchdog 记住亮度（见[第六节](#六硬件背光与亮度持久化)） |
-| HiDPI / 240 Hz 缩放 | ⚠️ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 已解锁 1440×900–2048×1280 @ 240 Hz；但 **RTX 5070 12 GB** 命中 NullMoth 3.4.1 页表 12.4× 慢 Bug（HiDPI 动画掉至 10.5 fps；同机型 RTX 5060 8 GB 流畅，见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
+| HiDPI / 240 Hz 缩放 | ✅ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 解锁全档位 @ 240 Hz；**16 GB Static BAR1**（`ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1`）将 5070 12 GB 纹理页表从 `54.1 ms` 提速 **13.0×** 至 **`4.10 ms`**，叠加 5 项安全缓存 + Electron `--disable-zero-copy` 后 HiDPI 动画从 **`10.5 fps` 飙升至 `153.8 fps`（14.6×）**（见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
 | AMD 核显 (`1002:13C0`) | ❌ | 固件切混合模式后已可见，但无真机可用 RDNA2 APU 驱动，暂不可用（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)） |
 | Wi-Fi | ✅ | `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`） |
 | 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
@@ -469,13 +469,13 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 
 | # | 现象 / Bug | 实机证据（`[已验证]`） | 当前状态 / 规避方式 |
 |---|---|---|---|
-| 1 | **RTX 5070 12 GB GPU 页表操作慢 12.4×，导致 HiDPI 动画掉至 ~10.5 fps** | 与同主板 HP OMEN 16 `8F06` + **RTX 5060 8 GB**（`10DE:2D19`，逐字节 SHA-256 相同的 3.4.1 二进制与配置）严格对照：创建/释放单张 `3200×2000` Private Metal 纹理，5060 8 GB 仅 **`4.37 ms`**，本机 5070 12 GB 高达 **`54.1 ms`**（`alloc 24.8–29.4 ms + free 25.7–28.0 ms`）。98% 耗时落在 `NV50_MEMORY_VIRTUAL 0x50a0` / `MAP_MEMORY_DMA` / `FREE`（64 KB 页约 65 µs/页），叠加 `NVRMUserClient::esc` 全局 `_IOLockLock` 卡死 `WindowServer`。硬件链路本身完全健康（PCIe 10.79 GB/s、VRAM 259.7 GB/s）。怀疑与 12 GB VRAM 超出 8 GB BAR1 窗口有关 | **待上游修复**；1× 原生分辨率流畅，HiDPI 下可关台前调度减少大纹理抖动；**切勿**开启 `NVK_HUGEPAGE=1`（虽让页表快 20×，但会导致 `WindowServer`/Chromium 严重贴图花屏） |
+| 1 | **RTX 5070 12 GB 默认 8 GB BAR1 无法启用 Static BAR1，GPU 页表慢 12.4×（HiDPI 掉至 10.5 fps）** | 与同主板 HP OMEN 16 `8F06` + **RTX 5060 8 GB**（`10DE:2D19`，逐字节 SHA-256 相同的 3.4.1 二进制与配置）对照：`3200×2000` Private Metal 纹理分配/释放 5060 仅 **`4.37 ms`**，5070 在 8 GB BAR1（`scanout by-handle`）下高达 **`54.1 ms`**。反汇编证实 `NVRM::placeLargeBar1()` 硬编码自动放大封顶 8 GB（`0x2000`），导致 12 GB 显存无法进入 `static-bar1` | **已根治（2026-12-15）**：OpenCore 设 `ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `boot-args` 加 `-nvrmkeepbar1`（见 [`tools/hidpi/test-bar1-16g.sh`](tools/hidpi/test-bar1-16g.sh)），启用 **16 GB Static BAR1** 后 `3200×2000` 骤降至 **`4.10–4.20 ms`（提速 13.0×）**；唯一纯视觉代价是开机早期进度条定格 ~5–8 s 等 `NVRMFB` 接管，已向 NullMoth 提议上游将自动上限扩至 16 GB |
 | 2 | **默认（玻璃）图标样式下部分系统图标串图层/残影** | 3.1 → 3.4.1 持续复现（非早期 #363 Dock 模糊问题，见上游 issue #89） | 系统设置 → 外观/图标样式切为「透明」可绕过 |
 | 3 | **Blackwell GPU 温度不进 `PerformanceStatistics`** | `NVAccel` 硬编码旧架构偏移 `0x20460`，GB206 读回哨兵值 `0xbadf1100` 放弃上报 | 已用自研 [`GPUTemp.kext`](https://github.com/Game-5040/gputemp-macos) 读取 `0xAD0A90..0xAD0AA4` 发布 SMC `TG0D`/`TG0P` 绕过 |
 | 4 | **重启/休眠唤醒后屏幕亮度复位 100%** | `NVRM` 的 `publishBacklight()` 未持久化上次亮度，唤醒后数百毫秒还可能二次覆写 | 已用 `brightness-early` + `brightness-watch` 守护绕过（见[第六节](#六硬件背光与亮度持久化)） |
 | 5 | **NVENC `444f` 编码极慢；随航 `CGVirtualDisplay` 重配卡 `1x1 bounds` / 回退 `2560×1440`** | `2732×2048` 实测：`NVMTL_NVENCVT=1` 下 `420f` 仅 **`4.5–5.3 ms/帧`**，但 `444f` 首帧初始化 `4.9 s`、稳态 `55–75 ms/帧`；随航切换布局时 `WindowServer` 报 `Can't run fallback without surface` 与 `1x1 bounds`（导致黑边或永久模糊） | 随航强制用硬件 HEVC **420**（`SIDECARFIX_MODE=420`）+ 自研 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos) 常驻守护秒级自愈 |
 | 6 | **非整倍 HiDPI 重采样缺 AIR 变体** | 日志报 `UberResampleLanczosFragmentBGRA has no AIR — cannot be reflected`，回退通用路径 | 优先使用整倍 `1280×800` HiDPI 或 `1×` 模式 |
-| 7 | **`nvrm610.conf` 实验池参数风险** | `NVMTL_IMAGE_POOL=1`、`NVMTL_PRIVATE_POOL=1`、`OverrideFbSize`、`NVK_HUGEPAGE=1` 在本机均会引发花屏或崩溃 | **永久禁用**；`nvrm610.conf` 仅保留原厂 5 行 + `NVMTL_NVENCVT=1` |
+| 7 | **`nvrm610.conf` 实验池参数风险 & Electron 零拷贝风暴** | ① `NVMTL_IMAGE_POOL=1`、`NVMTL_PRIVATE_POOL=1`、`NVK_HUGEPAGE=1` 会引发严重瓦片花屏，`OverrideFbSize`/`RMInstLoc` 已证伪；<br>② Electron/Chromium（如 Antigravity）默认 `--enable-zero-copy` 在 NullMoth 下每帧重建 `11.5 MB` `IOSurface` 触发 ~50 次/秒内核 `os_map_kernel_space` 风暴 | 永久禁用花屏项；`nvrm610.conf` 使用已验证 0 花屏的 **5 项安全缓存**（见 [`tools/hidpi/tune-nvrm-conf.sh`](tools/hidpi/tune-nvrm-conf.sh)）；Electron 应用加 `--disable-gpu-memory-buffer-compositor-resources --disable-zero-copy` 与 `NVRM_EVENT_WAIT=1`（见 [`tools/hidpi/antigravity-smooth.sh`](tools/hidpi/antigravity-smooth.sh)） |
 
 ---
 
@@ -491,13 +491,27 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 2. **Display Override**：使用 `tools/display-hidpi/install.sh`（源自 `Hackintosh-OMEN-8f06`）为内屏生成 `/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-9e5/DisplayProductID-cd1`。
 3. 重启后「显示器」即完整出现 `1280×800` / `1440×900` / `1600×1000` / `1680×1050` / `1728×1080` / `1920×1200` / `2048×1280 @ 240 Hz` HiDPI 选项。
 
-## 2. 本机（RTX 5070 12 GB）实测表现与卡顿定案
+## 2. RTX 5070 12 GB HiDPI 卡顿三步根治实录（`10.5 fps → 153.8 fps`，`[已验证]`）
 
-- **RTX 5060 8 GB（同主板 8F06）**：以上所有 HiDPI 档位（甚至 5K 后备）桌面与全屏动画均**流畅**。
-- **本机 RTX 5070 12 GB（`10DE:2D18`）**：
-  - `2560×1600 1× @ 240 Hz` / `1600×1000 1× @ 240 Hz`：**完全流畅**。
-  - 任意 HiDPI 档位（含 60 Hz 降频对照）：全屏切换/台前调度动画明显卡顿（10.5 fps），根因已 100% 锁定为上节所述的 **NullMoth 3.4.1 页表操作 12.4× 慢 Bug**（`54.1 ms` vs `4.37 ms`），与刷新率、GPU 算力和 Override 写法均无关。
-- **使用建议**：等 NullMoth 上游修复 12 GB VRAM > 8 GB BAR1 的页表慢路径前，日常追求清晰度可用 `1280×800` HiDPI（关闭台前调度减少大纹理分配），追求极致 240 Hz 顺滑可用 `1×` 模式；`nvrm610.conf` 切勿乱加 `NVK_HUGEPAGE=1` 或 `NVMTL_ASYNC_COMMIT=1`（实测负优化或花屏）。
+此前本机 RTX 5070 12 GB 在任意 HiDPI 档位仅 `10.5 fps`，而同主板 RTX 5060 8 GB 完全丝滑。2026-12-15 通过逐层排查与反汇编定位出**三大叠加瓶颈**并全部解决：
+
+1. **根因 #1 — 16 GB Static BAR1（解决 12.4× 页表退化，[`tools/hidpi/test-bar1-16g.sh`](tools/hidpi/test-bar1-16g.sh)）**：
+   - OpenRM 仅在 `BAR1 ≥ VRAM` 时启用 `scanout static-bar1`。5060（`8151 MB ≤ 8192 MB`）默认命中；5070（`12231 MB > 8192 MB`）被 `ResizeAppleGpuBars=0` 与 `NVRM::placeLargeBar1()` 8 GB 封顶拦在 `by-handle` 慢路径。
+   - 在 `EFI/OC/config.plist` 设 **`UEFI.Quirks.ResizeGpuBars = 14`**、**`Booter.Quirks.ResizeAppleGpuBars = -1`**、`boot-args` 加 **`-nvrmkeepbar1`** 后，重启实测 `BAR1 16384 MB of 12231 MB VRAM -> scanout static-bar1`，`3200×2000` 纹理基准从 **`54.1 ms` → `4.10–4.20 ms`（提速 13.0×）**。
+   - *已知纯视觉副作用*：由于 `IOPCIFamily` 接不住 16 GB BAR1，开机早期进度条会定格 ~5–8 s 直到 `NVRMFB` 接管，不影响系统速度与稳定性（已提议上游扩至 16 GB 自动放大）。
+2. **根因 #2 — 5 项零花屏缓存 + GPU 满频（解决 75.3% `nvRmApiSurfShare` 阻塞，[`tools/hidpi/tune-nvrm-conf.sh`](tools/hidpi/tune-nvrm-conf.sh)）**：
+   - 在 `/Library/GPUBundles/nvmtl/nvrm610.conf` 保留原厂 5 行与 `NVMTL_NVENCVT=1`，仅追加经验证 0 花屏的 5 项：`NVMTL_SURF_IMPORT_CACHE=1`、`NVMTL_HOST_PAGES_SHARE=1`、`NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048`、`NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000`、`NVMTL_FC_SPEC=1`，并配合 `gpuboost=1`。
+   - **三阶段实测对比（`1280×800 HiDPI @ 240 Hz`，[`tools/hidpi/probe-hidpi.sh`](tools/hidpi/probe-hidpi.sh)）**：
+
+| 阶段 | 配置 | HiDPI 帧率 | 5.5 s 显存分配（次 / 总量） | drop / late / timeout |
+|---|---|---:|---:|---|
+| 基线（卡顿） | 8 GB BAR1 + 原厂 conf | `10.5 fps` | 179 次 / `1,965 MB` | 0 / 0 / `+1` |
+| + 16 GB BAR1 | 16 GB BAR1 (`static-bar1`) + 原厂 conf | `40.8 fps` | 262 次 / `2,930 MB` | 0 / 0 / `+0` |
+| **终版（丝滑）** | **16 GB BAR1 + 5 项安全缓存 + `gpuboost=1`** | **`153.8 fps`（14.6×）** | **14 次 / `63.8 MB`（-97.8%）** | **0 / 0 / `+0`** |
+
+3. **根因 #3 — Electron/Chromium 零拷贝显存风暴（[`tools/hidpi/antigravity-smooth.sh`](tools/hidpi/antigravity-smooth.sh)）**：
+   - Antigravity 等 Electron 应用默认开启 `--enable-zero-copy --enable-gpu-memory-buffer-compositor-resources`，在 NullMoth 下每帧新建/销毁 `11.5 MB` `IOSurface` 触发 ~50 次/秒内核 `os_map_kernel_space` 风暴（5.5 s 狂刷 `273 次 / 3,099 MB`，把帧率拖回 `37 fps`）。
+   - 通过原生自签启动器 `~/Applications/Antigravity Smooth.app`（保留本体签名与 macOS 26 `Assets.car` 液态玻璃图标，兼容自动更新与 `58321` 调试端口插件）传入 `NVMTL_PROCESS_ENV=1 NVRM_EVENT_WAIT=1` 与 `--disable-gpu-memory-buffer-compositor-resources --disable-zero-copy`，前台 5.4 s `VRAM alloc` 骤降至 **`5 次 / 30.6 MB`（下降 99% / 101×）**。
 
 ---
 
