@@ -42,7 +42,7 @@
 | 无线 / 有线 Sidecar（随航） | ✅ | NullMoth 3.4.1 硬件 **NVENC HEVC 420**（`SidecarFix-NV` 动态 EncoderID：**60 fps、`Enc_time 5.9–7.9 ms`、`drop_fps=0`**）+ 原创 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos) 守护（全屏/边栏/触控栏/Apple Pencil 全通，见[第八节](#八连续互通与随航完整方案)） |
 | 连续互通相机 / 特效 / 桌上视角 | ✅ | 原创 [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) v1.1（进程白名单 `caps.dylib` + Metal 同步预热）：QuickTime / FaceTime / 人像影室光特效 / 无线桌上视角均可用 |
 | 音频输出 | ✅ | `AppleALC` 1.9.9 + `SimpleHDA` 1.0.0 + layout 11；NullMoth `NMXAudio` 同步接管 ALC245 输出 |
-| 内置麦克风 / Siri / 听写 | ✅ | 自研 [`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos)（`ACPCapture.kext` + `ACPMicPlugin.driver`，暴露 `'imic'` 控件过 Siri 门槛，见[第十节](#十内置麦克风与-siri自研-acp6x-pdm-驱动)） |
+| 内置麦克风 / Siri / 听写 | ✅ | 自研 [`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos) **v1.1.0**（`ACPCapture.kext` 0.2.0 + `ACPMicPlugin.driver`：512 点 vDSP STFT 双麦 GSC 波束成形 + 双窗 MCRA-2 底噪 + 持续长音保护，12.4 dB 风扇阶跃 0% 误触发 / `-69.5 dBFS`，暴露 `'imic'` 控件过 Siri 门槛，见[第十节](#十内置麦克风与-siri自研-acp6x-pdm-驱动)） |
 | USB 端口映射 | ✅ | `USBToolBox` + 手工修正 `UTBMap`（9 端口，内部端口 255，见[第十一节](#十一usb-端口映射)） |
 | 触控板 | ✅ | 自编 [`voodooi2chid-amd-gpiopoll`](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（`vi2cgp=1`）：AMD GPIO pin 8 电平门控 1 ms 轮询 + 硬件 `Scan Time` 时间戳，**146.3 Hz / 0 丢帧 / 主机抖动降 17.6×**（见[第十二节](#十二触控板从盲轮询丢帧到-146-hz-零丢帧gpio-电平门控与-scan-time)） |
 | 电池 / 充电状态 / CPU 名称 | ✅ | `SSDT-AC`（26 上实时更新）+ `RestrictEvents`（`AMD Ryzen 9 9955HX`） |
@@ -870,24 +870,48 @@ stage 2: PDM_CLKDIV=192   WOV_CLK_CTRL=1   DECIMATION=2
 - 使能前先 `FIFO_FLUSH` + 20 ms，再丢前 200 ms 样本，爆音就没了
 - 数据是 **S32_LE / 2ch / 48 kHz**，但带巨大直流偏置（左 -0.138、右 -0.424 FS），必须高通；相邻样本差比绝对值平滑得多，说明确实是 32-bit 而不是 16/24-bit
 
-## 用户态 DSP（HAL 插件）
+## 用户态 DSP（HAL 插件：v1.0 → v1.1.0 双麦波束成形与稳健底噪）
 
-`ACPMicPlugin.driver` 是 input-only 的 `AudioServerPlugIn`：2 通道 / 48 kHz / float32，按 `writeBytes` 增量从 4 MB 环取数。链路：
+`ACPMicPlugin.driver` 是 input-only 的 `AudioServerPlugIn`：2 通道 / 48 kHz / float32，按 `writeBytes` 增量从 4 MB 环取数。
 
-```
-90/180 Hz 二阶高通 → 一阶 DC 阻断 → 3.5 kHz presence(+7 dB)
-→ 语音包络 AGC(目标 0.10) → 门限(开门 2.5×、关门 1.4×、hangover 320 ms)
-→ tanh 软限幅 → 音量
-```
-
-几个必须记住的坑：
+v1.0 初版采用时域单通道链路（`180 Hz HPF → DC 阻断 → 3.5 kHz +7 dB → 语音包络 AGC → 迟滞门限 → tanh 软限幅`），踩出过几个核心经验：
 
 - **一阶高通的 `1/(1-R)` 是 2000 倍**：把原始 `x` 存进上一级的历史变量，稳态会变成 `-2000 × 直流`，语音被整个压没（表现是"录不到音"，但 kext 的 `writeBytes` 在涨）；
 - **逐块 AGC 会模糊**：音节之间反复上下，听感是"闷、不清楚"；改成语音包络（快的跟、慢的落）之后就干净了；
-- **句尾被切是门限关门太快**：加迟滞 + 320 ms hangover；
+- **句尾被切是门限关门太快**：加迟滞 + 300+ ms hangover；
 - **硬件时钟**：`GetZeroTimeStamp` 必须用 kext 的 `writeBytes` 做 discipline，否则纯主机时钟与 PDM 时钟漂移，最后每个 IO 周期都 `kIOReturnIsoTooOld`。
 
-实测（10 秒）：说话 **-18.7 dBFS**、静音 **-45.0 dBFS**、SNR **26.3 dB**、峰值 -5.0 dBFS、无削波。
+### v1.1.0 进阶升级（2026-12-16）：双麦 GSC 波束成形 + 双窗 MCRA-2 + 内核 v0.2.0
+
+先用 `tools/calib/record-calib.sh` 直采 4 段原始 48 kHz / 2ch / S32_LE WAV 完成声学标定，拿到几项关键真机事实：
+
+- **硬件 L/R 物理反接**：左侧发声 `TDOA = -3.21 smp`、右侧发声 `+4.06 smp`（Ch0 实为右麦、Ch1 为左麦）；等效麦距 **$d_{\text{eff}} \approx 2.6\text{–}3.0\text{ cm}$**；直流偏置 `L ≈ -0.145 / R ≈ -0.430 FS`，交流增益比 `g_R = 0.954 (-0.41 dB)`。
+- **风扇噪声全频带且自带方向性**：实测风扇阶跃 **`12.4 dB`**（`-55.8 → -43.4 dBFS`），能量遍布 300 Hz–8 kHz 且带固定 `TDOA = -2.46 smp`；在 `120–2000 Hz` 相干度达 `0.80–0.95`（适合 GSC 对消），在 `2–8 kHz` 复相干 $\text{Re}\{\Gamma_{LR}\}$ 跌至 `+0.18 / -0.33`，而正前方人声维持 `+0.51 / +0.59`。
+
+据此将全部 DSP 抽成独立 RT 安全纯 C 模块（`plugin/dsp/acp_dsp.{h,c}`，系统 `Accelerate/vDSP` 512 点 STFT / 256 hop = 5.33 ms，**每 512 帧仅耗时 14–18 µs** ≈ 0.15% 单核 CPU，IO 线程零 `malloc`、零文件 I/O）：
+
+```text
+double 首帧预热 DC 阻断 + 170 Hz HPF + L/R 方位校正 & 慢速增益均衡
+→ 512 点 sqrt(Hann) STFT (256 hop)
+→ 频域宽边 GSC（非语音期尺度无关 Leaky-NLMS）+ 复相干空间后置滤波
+→ 双窗 MCRA-2 底噪估计（1.5 s 追风扇阶跃 + 谐波峰度/宽边相干持续长音保护）
+→ 非对称 Decision-Directed（~9 ms 快攻 / 50 ms 回落）平方根 Wiener + 仅语音段 +7 dB Presence
+→ iSTFT OLA → 静音冻结语音包络 AGC + -26 dB 扩展器 + 逐样本斜坡平滑 + tanh 软限幅（Dual-Mono 输出）
+```
+
+离线真机 WAV A/B 实测对比（`tools/dsp-bench/dsp_bench`）：
+
+| 测试场景 | 旧版 v1.0 | 新版 v1.1.0（`BEAM_NS`） | 改善 |
+|---|---|---|---|
+| **风扇 12.4 dB 阶跃（`01_fan`）** | `-34.5 dBFS` / 误开 VAD **48%** | **`-69.5 dBFS` / 误开 VAD 0%** | 降噪 **35 dB**（比关双麦单通道还多压 32.6 dB） |
+| **12 s 连续正前说话（`02_front`）** | `-26.6 dBFS` / 底噪漂移 **`+12.4 dB`** | **`-25.2 dBFS` / 漂移 `-2.2 dB`** | 0 漂移，开头平稳不突兀 |
+| **噪声+说话混合（`04_mix`）** | 底噪漂移 **`+12.5 dB`** / 峰值 `0.98` 削波 | **漂移 `-1.9 dB` / 峰值 `0.84`** | 2–8 kHz 辅音清晰、背景干净、零削波 |
+| **8 s 持续不变长音（`"啊——"`）** | — | **`-22.6 → -19.1 dBFS` / `VAD=1`** | 谐波+相干保护冻结底噪，长音不衰减 |
+
+同步完成的系统级稳定性修复：
+- **HAL 插件**：移除 RT 线程 `fopen`/`fprintf` 探针写入；消除 `GetZeroTimeStamp` 跨锁调用 IOKit IPC 的竞态；音量/静音/帧长改原子操作；修正 Mute `BaseClass`、`ItemName` `'imic'` 校验、Volume 双属性通知并上报真实输入延迟（1280 帧）；`plugin/install.sh` 补齐 `status` / 自动备份 / 失败自动回滚 / `rollback`。
+- **内核 `ACPCapture.kext` v0.2.0**：修复 `timerTick()` 在硬件位置未前进时早返回漏续期导致定时器永久停摆的 Bug；64 位 `LINEARPOSITIONCNTR` 改 `hi1/lo/hi2` 防 3.1 小时回绕撕裂；8 字节帧对齐 + 最新环掉队恢复；新增 `IOCommandGate` 串行化；`GetStatus` 热路径改为 2 秒节流发布 IORegistry 属性；`start()` 保持绝对惰性。实机加载验证：`driverVersion="0.2.0"`、`ticks=4285`、`stallTicks=0`、`overruns=0`。
+- **关于扬声器外放**：`ACPMicPlugin.driver` 是纯输入插件，不含硬件 AEC，裸录音软件录到扬声器外放属正常现象；微信/Zoom/FaceTime 等通话软件自带应用/系统层 `VoiceProcessingIO` 软件 AEC。
 
 ## Siri 的门槛：一个叫 `'imic'` 的数据源
 
@@ -1514,7 +1538,7 @@ macOS 需要传统 S3 才能睡眠，无解。
 | `WTLWireless`（Core + Native + Bt 三合一） | **0.15.5**（`awdl-full-test`） | `watchthelight-labs/WTLWireless`（PR #17） |
 | `BlueToolFixup` | 2.7.2 | Acidanthera（`BrcmPatchRAM`） |
 | `LegionBtFix` / `BtLeDlFix` / `BtRpaFix` | 0.3.0 / 1.4.0 / 0.2.0 | `watchthelight-labs` / KSLengYu |
-| `ACPCapture.kext` + `ACPMicPlugin.driver` | 1.0 | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
+| `ACPCapture.kext` + `ACPMicPlugin.driver` | **1.1.0**（kext 0.2.0） | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
 | `GPUTemp.kext` | 1.0.0 | [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) |
 | `S5UsbKill.kext` | 1.0 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) |
 | `ECFanPMIO.kext` + `fand`/`cpuctl`/`CPUctl.app` | 0.2.9 / 3.x | Fork of [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
@@ -1648,7 +1672,7 @@ done
 - [ ] **等待 NullMoth 上游修复 RTX 5070 12 GB 页表 12.4× 慢 Bug**（已整理对照复现报告 [docs/issue-5070-12gb-vaspace-12x.md](docs/issue-5070-12gb-vaspace-12x.md)）
 - [ ] **等待 NullMoth 上游修复玻璃图标残影**（3.4.1 仍复现）
 - [ ] 关注 AMD `1002:13C0`（`gfx1036`）核显社区进展（NullMoth `RDNA2iGPU` / `Cobalt64`）
-- [ ] 麦克风进阶：双麦阵列波束成形/更稳的底噪估计
+- [x] 麦克风进阶（v1.1.0）：双麦 GSC 波束成形 + 双窗 MCRA-2 稳健底噪估计 + 持续长音保护 + `ACPCapture.kext` v0.2.0（[`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos)）
 
 ## 许可与免责
 
