@@ -11,6 +11,7 @@
 >   - 连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热）：[Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps)
 >   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
 >   - AMD 触控板 GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳（146 Hz 零丢帧）：[Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)
+>   - NullMoth v3.4.1 `NVMTLDriver` 零残影性能优化包（`P2-Async`，绕过 `QuartzCore` 128-Pass 同步墙，`32.2 → 54.5 fps`）：[Game-5040/nvmtl-perfpack-macos](https://github.com/Game-5040/nvmtl-perfpack-macos)
 > - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 默认玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)；RTX 5070 12 GB 页表 12.4× 慢与 HiDPI 卡顿已于 12-15 通过 16 GB Static BAR1 + 安全缓存 + Electron 零拷贝修复彻底根治）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
 
 ## 机器基线
