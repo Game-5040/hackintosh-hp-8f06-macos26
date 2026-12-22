@@ -1,0 +1,1008 @@
+diff --git a/plugin/NVMTLDevice.m b/plugin/NVMTLDevice.m
+index ba1096a..2d64424 100644
+--- a/plugin/NVMTLDevice.m
++++ b/plugin/NVMTLDevice.m
+@@ -711,12 +711,34 @@ static bool nvmtl_angle_chrome_family(void)
+     }
+     return false;
+ }
++static bool nvmtl_angle_proc_excluded(const char *me)
++{
++    const char *ex = getenv("NVMTL_ANGLE_METAL_EXCLUDE");
++    if (!ex || !*ex || !me || !*me) return false;
++    const char *p = ex;
++    while (*p) {
++        while (*p == ',' || *p == ' ' || *p == '\t') p++;
++        const char *s = p;
++        while (*p && *p != ',') p++;
++        size_t n = (size_t)(p - s);
++        while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
++        if (n && strncmp(me, s, n) == 0 && (me[n] == '\0' || me[n] == ' '))
++            return true;
++    }
++    return false;
++}
+ __attribute__((constructor)) static void nvmtl_angle_allow_nvidia(void)
+ {
++#ifdef __OBJC__
++    nvmtl_conf_settle();
++#endif
+     const char *opt = getenv("NVMTL_ANGLE_METAL");
+     if (opt && !strcmp(opt, "0")) return;
+     const char *me = getprogname();
+-    if (!(opt && !strcmp(opt, "1")) && !nvmtl_angle_chrome_family()) return;
++    if (!(opt && !strcmp(opt, "1"))) {
++        if (nvmtl_angle_proc_excluded(me)) return;
++        if (!nvmtl_angle_chrome_family()) return;
++    }
+     const char *key = "ANGLE_FEATURE_OVERRIDES_DISABLED", *rule = "disableMetalOnNvidia";
+     const char *cur = getenv(key);
+     if (cur && strstr(cur, rule)) return;
+@@ -976,6 +998,7 @@ static void nvmtl_install_hw_resource_pools(id dev)
+    dispatch_release on Metal's device queue, which killed the program inside MTLCopyAllDevices. The uninitialized object
+    is kept instead (one per refused accelerator, a few hundred bytes, once per process). After super init has run, a
+    plain nil is safe and is used. */
++static void nvmtl_ic_purge_pressure(void);
+ static id nvmtl_refuse_before_init(id obj)
+ {
+     (void)CFBridgingRetain(obj);
+@@ -1018,6 +1041,7 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port {
+         nvlog("  NVK did not come up in this process - refusing to be the Metal device for %s", getprogname());
+         return nil;
+     }
++    nvmtl_vk_set_pressure_drain(nvmtl_ic_purge_pressure);
+     nvmtl_gl_caps_enable();
+     if (nvmtl_vk_vendor() == 0x1002 || nvmtl_vk_vendor() == 0x8086) nvmtl_nmxvt_register();
+     if (nvmtl_vk_vendor() == 0x10de) {   /* NVDEC/NVENC are NVIDIA engines reached through NVRM */
+@@ -1578,7 +1602,7 @@ static int nvmtl_ic_on(void)
+ static uint64_t nvmtl_ic_max_bytes(void)
+ {
+     static uint64_t v; static dispatch_once_t o;
+-    dispatch_once(&o, ^{ v = nvmtl_ic_env_u64("NVMTL_SURF_IMPORT_CACHE_MAX_MB", nvmtl_vk_vram_bytes() >= (8ull << 30) ? 64 : 16) << 20; });
++    dispatch_once(&o, ^{ v = nvmtl_ic_env_u64("NVMTL_SURF_IMPORT_CACHE_MAX_MB", nvmtl_vk_vram_bytes() >= (7ull << 30) ? 64 : 16) << 20; });
+     return v;
+ }
+ // The cookie an import stores in its surface; a surface id that is reused after the surface is freed carries none.
+@@ -1601,11 +1625,33 @@ static void nvmtl_ic_destroy_all(unsigned char (*gone)[NVMTL_IC_PAYLOAD], int n)
+ }
+ static void nvmtl_ic_expire_now(void)
+ {
+-    unsigned char gone[NVMTL_IC_SLOTS][NVMTL_IC_PAYLOAD];
+-    os_unfair_lock_lock(&g_ic_lock);
+-    const int n = nvmtl_ic_expire(&g_ic, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), nvmtl_ic_idle_ns(), 0, gone, NVMTL_IC_SLOTS);
+-    os_unfair_lock_unlock(&g_ic_lock);
+-    nvmtl_ic_destroy_all(gone, n);
++    static _Atomic uint64_t last_ns;
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    const uint64_t prev = atomic_load_explicit(&last_ns, memory_order_relaxed);
++    if (now >= prev && now - prev < 250000000ull) return;
++    atomic_store_explicit(&last_ns, now, memory_order_relaxed);
++    for (;;) {
++        unsigned char gone[64][NVMTL_IC_PAYLOAD];
++        os_unfair_lock_lock(&g_ic_lock);
++        const int n = nvmtl_ic_expire(&g_ic, now, nvmtl_ic_idle_ns(), 0, gone, 64);
++        os_unfair_lock_unlock(&g_ic_lock);
++        nvmtl_ic_destroy_all(gone, n);
++        if (n < 64) break;
++    }
++}
++static void nvmtl_ic_purge_pressure(void)
++{
++    if (!nvmtl_ic_on()) return;
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    for (;;) {
++        unsigned char gone[64][NVMTL_IC_PAYLOAD];
++        os_unfair_lock_lock(&g_ic_lock);
++        const int n = nvmtl_ic_expire(&g_ic, now, 0, 1, gone, 64);
++        os_unfair_lock_unlock(&g_ic_lock);
++        if (!n) break;
++        nvmtl_ic_destroy_all(gone, n);
++        if (n < 64) break;
++    }
+ }
+ // The plane-0 family VRAM of `surf` as a buffer: the shared import when the cache is on and has one, else a new import.
+ // Release with nvmtl_ic_put. 0 = ok.
+diff --git a/plugin/NVMTLEventSync.m b/plugin/NVMTLEventSync.m
+index dc901ec..a52056f 100644
+--- a/plugin/NVMTLEventSync.m
++++ b/plugin/NVMTLEventSync.m
+@@ -389,7 +389,11 @@ - (void)nvmtlSealPartWithSignal:(id)event value:(uint64_t)value restart:(BOOL)re
+     // NV12 surfaces WindowServer draws captured frames into, so it costs nothing without capture), =2 for every private one,
+     // =1 for every surface write, =0 for none.
+     static int after = -1;
+-    if (after < 0) after = nvmtl_schedule_after_mode(getenv("NVMTL_SCHEDULE_AFTER_SURFACE_WRITES"), getprogname());
++    const char *schedEnv = getenv("NVMTL_SCHEDULE_AFTER_SURFACE_WRITES");
++    if (after < 0) {
++        after = nvmtl_schedule_after_mode(schedEnv, getprogname());
++        if ((!schedEnv || !*schedEnv) && after == 3 && nvmtl_angle_chrome_family()) after = 1;
++    }
+     NVMTLTexture *drawable = _present ? (_present->_parent ?: _present) : nil;
+     for (NVMTLTexture *s in part->surfaces) {
+         if (s == drawable || !after) continue;
+@@ -890,7 +894,13 @@ static void nvmtl_ahead_kick(void) {
+ static void nvmtl_pump_buffers(void) {
+     static dispatch_once_t once; static dispatch_queue_t worker;
+     const BOOL async = nvmtl_async_commit_on();
+-    if (async) dispatch_once(&once, ^{ worker = dispatch_queue_create("nvmtl.execution", DISPATCH_QUEUE_SERIAL); });
++    if (async) dispatch_once(&once, ^{
++        const char *qe = getenv("NVMTL_EXEC_QOS");
++        dispatch_queue_attr_t attr = (qe && qe[0] == '0')
++            ? DISPATCH_QUEUE_SERIAL
++            : dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
++        worker = dispatch_queue_create("nvmtl.execution", attr);
++    });
+     if (!async) { nvmtl_vk_clock_refresh(); nvmtl_pump_buffers_sync(); return; }
+     @synchronized ([NVMTLCommandBuffer class]) {
+         if (!nvmtl_pending_buffers.count) return;
+diff --git a/plugin/NVMTLLibraryLoad.m b/plugin/NVMTLLibraryLoad.m
+index 8dbba01..1b26964 100644
+--- a/plugin/NVMTLLibraryLoad.m
++++ b/plugin/NVMTLLibraryLoad.m
+@@ -12,6 +12,7 @@
+ #include <dlfcn.h>
+ #include <stdatomic.h>
+ #include <spawn.h>
++#include <sys/event.h>
+ #include <sys/wait.h>
+ #include <signal.h>
+ #include <errno.h>
+@@ -662,8 +663,32 @@ static BOOL nvmtl_run_air_opt(const char *input, const char *output) {
+     if (rc) { nvlog("library: nvmtl-air-dis spawn failed: %s", strerror(rc)); return NO; }
+     uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 20ull * 1000000000ull;
+     int status = 0;
++    int kq = kqueue();
++    if (kq >= 0) {
++        struct kevent kev;
++        EV_SET(&kev, child, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
++        int reg = kevent(kq, &kev, 1, NULL, 0, NULL);
++        if (reg == 0) {
++            for (;;) {
++                uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++                if (now >= deadline) {
++                    close(kq);
++                    kill(child, SIGKILL);
++                    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
++                    nvlog("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
++                }
++                uint64_t rem = deadline - now;
++                struct timespec ts = { (time_t)(rem / 1000000000ull), (long)(rem % 1000000000ull) };
++                struct kevent out;
++                int n = kevent(kq, NULL, 0, &out, 1, &ts);
++                if (n < 0 && errno == EINTR) continue;
++                break;
++            }
++        }
++        close(kq);
++    }
+     for (;;) {
+-        pid_t result = waitpid(child, &status, WNOHANG);
++        pid_t result = waitpid(child, &status, (kq >= 0) ? 0 : WNOHANG);
+         if (result == child) {
+             if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return YES;
+             nvlog("library: nvmtl-air-dis failed (wait status %d)", status); return NO;
+@@ -676,7 +701,7 @@ static BOOL nvmtl_run_air_opt(const char *input, const char *output) {
+             while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+             nvlog("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
+         }
+-        usleep(10000);
++        if (kq < 0) usleep(10000);
+     }
+ }
+ 
+diff --git a/plugin/NVMTLObjects.m b/plugin/NVMTLObjects.m
+index 2b39377..2b2465c 100644
+--- a/plugin/NVMTLObjects.m
++++ b/plugin/NVMTLObjects.m
+@@ -115,6 +115,7 @@ static void nvbt(const char *tag, int *count, int max) {
+ #include "nvmtl_repeat_bind.h"
+ #include "nvmtl_late_frames.h"
+ #include <IOKit/IOKitLib.h>
++#include <execinfo.h>
+ #include "nvmtl_fps_limit.h"
+ #include "nvmtl_shared_wc.h"
+ // The keys the user's own block of nvrm610.conf set ("my settings, kept on update"): an application profile never
+@@ -496,10 +497,18 @@ static int nvmtl_res1_on(void) {
+ static _Atomic int gRes2EpLive[NVMTL_EPN];
+ static uint64_t nvmtl_ep_enter(void) { const uint64_t e = atomic_load(&gRes2Epoch); atomic_fetch_add(&gRes2EpLive[e % NVMTL_EPN], 1); return e; }
+ static _Atomic unsigned gGraveN;
++static pthread_mutex_t gGraveDrainMu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t gGraveDrainCv = PTHREAD_COND_INITIALIZER;
++static _Atomic int gGraveWaiters;
+ static void nvmtl_res2_cb_done(NVMTLCommandBuffer *cb) {
+     const uint64_t e = __atomic_exchange_n(&cb->_rep, 0, __ATOMIC_ACQ_REL);
+     if (!e) return;
+     atomic_fetch_sub(&gRes2EpLive[e % NVMTL_EPN], 1);
++    if (atomic_load_explicit(&gGraveWaiters, memory_order_acquire) > 0) {
++        pthread_mutex_lock(&gGraveDrainMu);
++        pthread_cond_broadcast(&gGraveDrainCv);
++        pthread_mutex_unlock(&gGraveDrainMu);
++    }
+     if (atomic_load(&gGraveN) || atomic_load(&gRes2Scan)) nvmtl_res2_kick(0);
+ }
+ static void nvmtl_ep_drain(void) {
+@@ -586,22 +595,39 @@ static void nvmtl_res2_note_use(NVMTLTexture *t) {
+ }
+ static dispatch_queue_t gRes2Q; static _Atomic int gRes2Pending, gRes2Scan; static _Atomic uint64_t gRes2LastNs;
+ static void nvmtl_res2_pass(void);
+-static os_unfair_lock gRes2PassLock = OS_UNFAIR_LOCK_INIT;
++static pthread_mutex_t gRes2PassMu = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t gRes2PassCv = PTHREAD_COND_INITIALIZER;
++static int gRes2PassBusy;
+ static __thread int gRes2InPass;
+ static uint64_t gRes2EvictCalls, gRes2EvictBytes;
+ static _Atomic int gRes2Force;
+ static void nvmtl_res2_pass_guarded(int from_worker) {
+     if (gRes2InPass) return;
+-    if (!os_unfair_lock_trylock(&gRes2PassLock)) {
+-        if (from_worker) { nvmtl_res2_kick(1); return; }
+-        const uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); int got = 0;
+-        while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0 < 30000000ull) { usleep(200); if (os_unfair_lock_trylock(&gRes2PassLock)) { got = 1; break; } }
+-        if (!got) { static unsigned said; if (said++ < 4) nvlog("residency (res2): allocating thread waited 30 ms for the pager and gave up - this allocation spills"); return; }
++    pthread_mutex_lock(&gRes2PassMu);
++    if (gRes2PassBusy) {
++        if (from_worker) { pthread_mutex_unlock(&gRes2PassMu); nvmtl_res2_kick(1); return; }
++        const uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 30000000ull;
++        while (gRes2PassBusy) {
++            const uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++            if (now >= deadline) {
++                pthread_mutex_unlock(&gRes2PassMu);
++                static unsigned said; if (said++ < 4) nvlog("residency (res2): allocating thread waited 30 ms for the pager and gave up - this allocation spills");
++                return;
++            }
++            const uint64_t rem = deadline - now;
++            struct timespec rel = { (time_t)(rem / 1000000000ull), (long)(rem % 1000000000ull) };
++            pthread_cond_timedwait_relative_np(&gRes2PassCv, &gRes2PassMu, &rel);
++        }
+     }
++    gRes2PassBusy = 1;
++    pthread_mutex_unlock(&gRes2PassMu);
+     gRes2InPass = 1;
+     nvmtl_res2_pass();
+     gRes2InPass = 0;
+-    os_unfair_lock_unlock(&gRes2PassLock);
++    pthread_mutex_lock(&gRes2PassMu);
++    gRes2PassBusy = 0;
++    pthread_cond_broadcast(&gRes2PassCv);
++    pthread_mutex_unlock(&gRes2PassMu);
+ }
+ static uint64_t nvmtl_res2_evict(uint64_t want) {
+     const int force = (int)(want >> 63); want &= ~(1ull << 63);
+@@ -615,11 +641,20 @@ static uint64_t nvmtl_res2_evict(uint64_t want) {
+     uint64_t after = nvmtl_vk_vram_free_now();
+     static _Atomic uint64_t blindUntil;
+     if (after <= before && gGraveVram && clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) >= atomic_load(&blindUntil)) {
+-        const uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+-        while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0 < 16000000ull) {
+-            usleep(1000); nvmtl_res2_reap(); after = nvmtl_vk_vram_free_now();
++        const uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 16000000ull;
++        atomic_fetch_add_explicit(&gGraveWaiters, 1, memory_order_release);
++        for (;;) {
++            nvmtl_res2_reap(); after = nvmtl_vk_vram_free_now();
+             if (after > before) break;
++            const uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++            if (now >= deadline) break;
++            const uint64_t rem = deadline - now;
++            struct timespec rel = { (time_t)(rem / 1000000000ull), (long)(rem % 1000000000ull) };
++            pthread_mutex_lock(&gGraveDrainMu);
++            pthread_cond_timedwait_relative_np(&gGraveDrainCv, &gGraveDrainMu, &rel);
++            pthread_mutex_unlock(&gGraveDrainMu);
+         }
++        atomic_fetch_sub_explicit(&gGraveWaiters, 1, memory_order_release);
+         if (after <= before) { atomic_store(&blindUntil, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 250000000ull);
+             static unsigned said; if (said++ < 4 || said % 256 == 0)
+                 nvlog("residency (res2): waited 16 ms for %llu MB of evicted VRAM to drain and it did not - this allocation spills (%u)",
+@@ -4460,22 +4495,34 @@ - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)ps {
+         static const char kPtHash = 0; NSNumber *hn = objc_getAssociatedObject(p, &kPtHash);
+         if (!hn) {
+             uint32_t hv = 0, hf = 0;
++            const char *vname = NULL, *fname = NULL;
++            extern int nvmtl_vk_pipeline_stats(void *pipe, char *out, size_t n);
++            extern void nvmtl_vk_pt_log_pso(uint32_t hv, uint32_t hf, const char *vname, const char *fname, const char *stats, char *spv_dir, size_t spv_dir_cap);
++            char st[600]; nvmtl_vk_pipeline_stats(p->_p.pipe, st, sizeof st);
+             for (int s = 0; s < 2; s++) {
+                 id f = s ? p->_descriptor.fragmentFunction : p->_descriptor.vertexFunction;
+                 if (![f isKindOfClass:[NVMTLFunction class]]) continue;
+-                NSData *d = ((NVMTLFunction *)f)->_spirv; if (!d.length) continue;
++                NVMTLFunction *nf = (NVMTLFunction *)f;
++                if (s) fname = nf->_fname.UTF8String; else vname = nf->_fname.UTF8String;
++                NSData *d = nf->_spirv; if (!d.length) continue;
+                 uint32_t h = 2166136261u; const uint8_t *b = d.bytes; for (NSUInteger i = 0; i < d.length; i++) { h ^= b[i]; h *= 16777619u; }
+                 if (s) hf = h; else hv = h;
+-                NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nvmtl/pstat"];
+-                NSString *pth = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%08x.%s.spv", h, s ? "frag" : "vert"]];
+-                if (![[NSFileManager defaultManager] fileExistsAtPath:pth]) {
+-                    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+-                    [d writeToFile:pth atomically:YES]; }
++            }
++            char spvDir[PATH_MAX] = {0};
++            nvmtl_vk_pt_log_pso(hv, hf, vname, fname, st, spvDir, sizeof spvDir);
++            if (spvDir[0]) {
++                NSString *dir = @(spvDir);
++                for (int s = 0; s < 2; s++) {
++                    id f = s ? p->_descriptor.fragmentFunction : p->_descriptor.vertexFunction;
++                    if (![f isKindOfClass:[NVMTLFunction class]]) continue;
++                    NSData *d = ((NVMTLFunction *)f)->_spirv; if (!d.length) continue;
++                    uint32_t h = s ? hf : hv;
++                    NSString *pth = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%08x.%s.spv", h, s ? "frag" : "vert"]];
++                    if (![[NSFileManager defaultManager] fileExistsAtPath:pth]) [d writeToFile:pth atomically:YES];
++                }
+             }
+             hn = @(((uint64_t)hv << 32) | hf);
+             objc_setAssociatedObject(p, &kPtHash, hn, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+-            extern int nvmtl_vk_pipeline_stats(void *pipe, char *out, size_t n);
+-            char st[600]; nvmtl_vk_pipeline_stats(p->_p.pipe, st, sizeof st);
+             nvlog("ptpso: vs %08x fs %08x | %s", hv, hf, st);
+         }
+         extern void nvmtl_vk_pt_note(nvk_cmdbuf *c, uint32_t fs);
+@@ -7821,6 +7868,40 @@ - (CFTimeInterval)GPUEndTime {
+ - (CFTimeInterval)kernelStartTime { return _legacyKernelStart; }
+ - (CFTimeInterval)kernelEndTime { return _legacyKernelEnd; }
+ - (void)waitUntilCompleted {
++    static int ws_ss_async = -1;
++    if (ws_ss_async < 0) {
++        const char *e = getenv("NVMTL_WS_SET_SURF_ASYNC");
++        const char *me = getprogname();
++        ws_ss_async = (e && e[0] == '1' && me && !strcmp(me, "WindowServer")) ? 1 : 0;
++        if (ws_ss_async) nvlog("ws-async: QuartzCore set_surface->finish waitUntilCompleted bypass ON (NVMTL_WS_SET_SURF_ASYNC=1)");
++    }
++    if (ws_ss_async) {
++        static _Atomic uintptr_t s_fin_ra, s_ss_ra;
++        void *bt[4];
++        const int n = backtrace(bt, 4);
++        if (n >= 3) {
++            const uintptr_t r1 = (uintptr_t)bt[1], r2 = (uintptr_t)bt[2];
++            int hit = (r1 && r1 == atomic_load_explicit(&s_fin_ra, memory_order_relaxed)
++                       && r2 == atomic_load_explicit(&s_ss_ra, memory_order_relaxed));
++            if (!hit) {
++                Dl_info i1, i2;
++                if (dladdr(bt[1], &i1) && i1.dli_sname && strstr(i1.dli_sname, "MetalContext6finish") &&
++                    dladdr(bt[2], &i2) && i2.dli_sname && strstr(i2.dli_sname, "MetalContext11set_surface")) {
++                    atomic_store_explicit(&s_fin_ra, r1, memory_order_relaxed);
++                    atomic_store_explicit(&s_ss_ra, r2, memory_order_relaxed);
++                    hit = 1;
++                }
++            }
++            if (hit) {
++                static _Atomic unsigned long long s_skipped;
++                const unsigned long long k = atomic_fetch_add_explicit(&s_skipped, 1, memory_order_relaxed) + 1;
++                if (k == 1 || (k & 0x3FF) == 0)
++                    nvlog("ws-async: set_surface->finish downgraded to waitUntilScheduled (#%llu)", k);
++                [self waitUntilScheduled];
++                return;
++            }
++        }
++    }
+     const uint64_t cbt0 = nvmtl_cbt_on() ? nvmtl_cbt_now() : 0;
+     _nWait++; [_completionCondition lock];
+     while (!_completionReady) [_completionCondition wait];
+diff --git a/plugin/nvmtl_hazard.h b/plugin/nvmtl_hazard.h
+index 4e8bbb1..fbdc39f 100644
+--- a/plugin/nvmtl_hazard.h
++++ b/plugin/nvmtl_hazard.h
+@@ -132,6 +132,22 @@ static _Atomic uint32_t g_hz_region = 1;   // region ids, unique across command
+ static inline uint32_t hz_new_region(void) { uint32_t r = atomic_fetch_add_explicit(&g_hz_region, 1, memory_order_relaxed) + 1; return r ? r : 1; }
+ #define HZ_TOMB ((VkCommandBuffer)(uintptr_t)1)
+ 
++static int nvmtl_hz_proc_in_list(const char *list, const char *me)
++{
++    if (!list || !*list || !me || !*me) return 0;
++    const size_t mln = strlen(me);
++    for (const char *p = list; *p; ) {
++        while (*p == ',' || *p == ' ' || *p == '\t') p++;
++        const char *q = p;
++        while (*q && *q != ',') q++;
++        const char *e = q;
++        while (e > p && (e[-1] == ' ' || e[-1] == '\t')) e--;
++        const size_t tok = (size_t)(e - p);
++        if (tok == mln && !strncmp(p, me, tok)) return 1;
++        p = *q ? q + 1 : q;
++    }
++    return 0;
++}
+ static int g_hz_m = -1;
+ int nvmtl_hz_mode(void)
+ {
+@@ -139,8 +155,14 @@ int nvmtl_hz_mode(void)
+     if (m < 0) {
+         const char *e = getenv("NVMTL_HAZARD");
+         int v = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "census") ? 2 : 0;
+-        nvlog("vk: hazard tracking %s (NVMTL_HAZARD=%s)", v == 1 ? "ON - encoders barrier only on a read/write overlap" :
+-              v == 2 ? "CENSUS - the model counts what it would skip; every barrier is still emitted" : "off", e ? e : "unset");
++        const char *only = getenv("NVMTL_HAZARD_ONLY");
++        const char *excl = getenv("NVMTL_HAZARD_EXCLUDE");
++        const char *me = getprogname();
++        if (v == 1 && only && *only && !nvmtl_hz_proc_in_list(only, me)) v = 0;
++        if (v == 1 && excl && *excl && nvmtl_hz_proc_in_list(excl, me)) v = 0;
++        nvlog("vk: hazard tracking %s (NVMTL_HAZARD=%s%s%s)", v == 1 ? "ON - encoders barrier only on a read/write overlap" :
++              v == 2 ? "CENSUS - the model counts what it would skip; every barrier is still emitted" : "off",
++              e ? e : "unset", only && *only ? ", filtered-only" : "", excl && *excl ? ", filtered-excl" : "");
+         m = g_hz_m = v;
+     }
+     return m;
+@@ -592,6 +614,8 @@ static VkAccessFlags nvmtl_hz_clean_src(nvk_cmdbuf *c, const nvk_image *img, VkA
+ {
+     const int m = hzm();
+     if (m <= 0 || !srcA || !c || !c->cb) return srcA;
++    // An image with an async upload submitted on another command buffer is not tracked in c->cb.
++    if (img && img->up_token) return srcA;
+     hz_state *s = hz_get(c->cb, 0);
+     if (!s || s->all || s->in_pass) return srcA;
+     const hz_ent e = hz_key_image(img, 1);
+diff --git a/plugin/nvmtl_import_cache.h b/plugin/nvmtl_import_cache.h
+index 8d831e6..6bdb456 100644
+--- a/plugin/nvmtl_import_cache.h
++++ b/plugin/nvmtl_import_cache.h
+@@ -12,7 +12,7 @@
+ #include <stddef.h>
+ #include <string.h>
+ 
+-#define NVMTL_IC_SLOTS 128
++#define NVMTL_IC_SLOTS 512
+ #define NVMTL_IC_PAYLOAD 160
+ typedef struct {
+     uint32_t sid; size_t need; uint64_t cookie;
+diff --git a/plugin/nvmtl_mem.h b/plugin/nvmtl_mem.h
+index 4cae82e..daa1e71 100644
+--- a/plugin/nvmtl_mem.h
++++ b/plugin/nvmtl_mem.h
+@@ -12,26 +12,81 @@
+ #include <string.h>
+ 
+ typedef struct { const void *mem; uint64_t base, size, seq, died; uint32_t type; char kind[40]; } nvmtl_mm_entry;
+-typedef struct { nvmtl_mm_entry *e; uint32_t n, cap; uint64_t live, unbased; } nvmtl_mm_state;
++typedef struct { nvmtl_mm_entry *e; uint32_t n, cap; uint64_t live, unbased; uint32_t *ht; uint32_t hcap; } nvmtl_mm_state;
+ typedef struct { const void *img, *mem; uint64_t off; } nvmtl_mb_entry;
+ enum { NVMTL_MB_N = 4096 };
+ typedef struct { nvmtl_mb_entry e[NVMTL_MB_N]; uint32_t n; } nvmtl_mb_state;   /* the last image binds: image -> memory + offset */
+ 
++static inline uint32_t nvmtl_mm_hash(const void *p)
++{
++    uint64_t x = (uint64_t)(uintptr_t)p;
++    x ^= x >> 33; x *= 0xff51afd7ed558ccdull; x ^= x >> 33;
++    return (uint32_t)x;
++}
++static inline void nvmtl_mm_ht_put(nvmtl_mm_state *s, const void *mem, uint32_t idx1)
++{
++    if (!s->ht || !s->hcap || !mem) return;
++    const uint32_t mask = s->hcap - 1;
++    uint32_t h = nvmtl_mm_hash(mem) & mask;
++    for (;;) {
++        const uint32_t v = s->ht[h];
++        if (!v || s->e[v - 1].mem == mem) { s->ht[h] = idx1; return; }
++        h = (h + 1) & mask;
++    }
++}
++static inline void nvmtl_mm_ht_rebuild(nvmtl_mm_state *s, uint32_t min_cap)
++{
++    uint32_t hc = s->hcap ? s->hcap : 2048;
++    while (hc < min_cap) hc <<= 1;
++    uint32_t *ht = (uint32_t *)calloc(hc, sizeof *ht);
++    if (!ht) { free(s->ht); s->ht = NULL; s->hcap = 0; return; }
++    free(s->ht); s->ht = ht; s->hcap = hc;
++    for (uint32_t i = 0; i < s->n; i++) nvmtl_mm_ht_put(s, s->e[i].mem, i + 1);
++}
++static inline void nvmtl_mm_compact(nvmtl_mm_state *s)
++{
++    /* Keep all live records plus the newest 1024 dead records so fault reports stay rich while memory & scans stay bounded. */
++    uint32_t dead_total = 0;
++    for (uint32_t i = 0; i < s->n; i++) if (s->e[i].died) dead_total++;
++    const uint32_t skip_dead = dead_total > 1024 ? dead_total - 1024 : 0;
++    uint32_t dst = 0, skipped = 0;
++    for (uint32_t i = 0; i < s->n; i++) {
++        if (s->e[i].died && skipped < skip_dead) { skipped++; continue; }
++        if (dst != i) s->e[dst] = s->e[i];
++        dst++;
++    }
++    s->n = dst;
++    nvmtl_mm_ht_rebuild(s, s->n * 2 + 256);
++}
+ /* "ALIVE" or "DIED at seq N" */
+ static inline const char *nvmtl_mm_liveness(uint64_t died, char *buf, size_t cap) { if (died) snprintf(buf, cap, "DIED at seq %llu", (unsigned long long)died); else snprintf(buf, cap, "ALIVE"); return buf; }
+ static inline uint32_t nvmtl_mm_add(nvmtl_mm_state *s, const void *mem, uint64_t base, uint64_t size, uint32_t type, const char *kind, uint64_t seq)
+ {
+     if (!mem) return 0;
++    if (s->n >= 8192 && (uint64_t)s->n >= s->live * 4 + 2048) nvmtl_mm_compact(s);
+     if (s->n == s->cap) { const uint32_t cap = s->cap ? s->cap * 2 : 1024; nvmtl_mm_entry *e = (nvmtl_mm_entry *)realloc(s->e, (size_t)cap * sizeof *e); if (!e) return 0; s->e = e; s->cap = cap; }
+-    nvmtl_mm_entry *e = &s->e[s->n++];
++    const uint32_t idx = s->n++;
++    nvmtl_mm_entry *e = &s->e[idx];
+     e->mem = mem; e->base = base; e->size = size; e->type = type; e->seq = seq; e->died = 0; snprintf(e->kind, sizeof e->kind, "%s", kind ? kind : "?");
+     s->live++; if (!base) s->unbased++;
++    if (!s->ht || (s->n + 1) * 2 >= s->hcap) nvmtl_mm_ht_rebuild(s, s->n * 2 + 256);
++    else nvmtl_mm_ht_put(s, mem, idx + 1);
+     return s->n;
+ }
+ /* the newest record of a memory handle, live or dead (handles are reused by the driver) */
+ static inline nvmtl_mm_entry *nvmtl_mm_by_mem(const nvmtl_mm_state *s, const void *mem)
+ {
+     if (!mem) return NULL;
++    if (s->ht && s->hcap) {
++        const uint32_t mask = s->hcap - 1;
++        uint32_t h = nvmtl_mm_hash(mem) & mask;
++        for (;;) {
++            const uint32_t v = s->ht[h];
++            if (!v) return NULL;
++            if (s->e[v - 1].mem == mem) return &s->e[v - 1];
++            h = (h + 1) & mask;
++        }
++    }
+     for (uint32_t i = s->n; i-- > 0;) if (s->e[i].mem == mem) return &s->e[i];
+     return NULL;
+ }
+diff --git a/plugin/nvmtl_vk.c b/plugin/nvmtl_vk.c
+index 393654c..ac9c911 100644
+--- a/plugin/nvmtl_vk.c
++++ b/plugin/nvmtl_vk.c
+@@ -219,11 +219,21 @@ static PFN_vkGetAccelerationStructureDeviceAddressKHR pvkGetAccelerationStructur
+ static PFN_vkCmdCopyAccelerationStructureKHR pvkCmdCopyAccelerationStructureKHR;
+ #define NVMTL_VRAM_NONIMAGE (2655ull << 20)
+ #define NVMTL_VRAM_HEADROOM_DEFAULT (1024ull << 20)
++#define NVMTL_VRAM_HEADROOM_SMALL   (384ull << 20)
++#define NVMTL_SMALL_VRAM_BYTES      (7ull << 30)
++static int nvmtl_vk_small_vram(void)
++{
++    const uint64_t card = nvmtl_vk_vram_bytes();
++    return card > 0 && card < NVMTL_SMALL_VRAM_BYTES;
++}
++static void (*g_pressure_drain_fn)(void);
++void nvmtl_vk_set_pressure_drain(void (*fn)(void)) { g_pressure_drain_fn = fn; }
+ static uint64_t nvmtl_vk_headroom(void)
+ {
+     static long long ovr = -2;
+     if (ovr == -2) { const char *e = getenv("NVMTL_VRAM_HEADROOM_MB"); ovr = (e && *e) ? atoll(e) : -1; }
+-    return ovr >= 0 ? (uint64_t)ovr << 20 : NVMTL_VRAM_HEADROOM_DEFAULT;
++    if (ovr >= 0) return (uint64_t)ovr << 20;
++    return nvmtl_vk_small_vram() ? NVMTL_VRAM_HEADROOM_SMALL : NVMTL_VRAM_HEADROOM_DEFAULT;
+ }
+ #define NVMTL_VRAM_HEADROOM nvmtl_vk_headroom()
+ // The headroom the gate will ACTUALLY hold back, in ONE place so every caller, label and eviction
+@@ -1248,7 +1258,8 @@ static int nvmtl_vk_initialize(void)
+     g_host_import = have[6];
+     g_linmod = have[7];
+     g_extfd = have[8];
+-    { const char *e = getenv("NVMTL_PSTAT"); g_pstat = have[13] && e && *e == '1'; }
++    { const char *e = getenv("NVMTL_PSTAT"); const char *wpt = getenv("NVMTL_WS_PASSTIME"); const char *me = getprogname();
++      g_pstat = have[13] && ((e && *e == '1') || (wpt && *wpt == '1' && me && !strcmp(me, "WindowServer"))); }
+     /* Compute pipelines run without buffer bounds checks (VK_EXT_pipeline_robustness); graphics keep the device-wide
+      * robustBufferAccess that stops WoW's login-screen vertex fetch from faulting the channel. With it on, NAK guarded
+      * every store with a branch and split each uchar4 store into four guarded byte stores: GB7 raw_process 530 us vs
+@@ -1514,7 +1525,21 @@ static int nvmtl_vk_initialize(void)
+                                                                gm_lower ? nvmtl_game_active() : 0, nvmtl_process_exe_path(), getenv("NVMTL_GAME_BACKGROUND_TIMESLICE_US"));
+         nvmtl_bg_priority_apply(&bg);
+         if (bg.apply) nvlog("vk: a game is active: this client lowers its own channel group (interleave LOW, timeslice %lu us)", bg.timeslice_us); }
+-      if (gp.apply) nvlog("vk: Game Mode GPU priority: interleave HIGH, timeslice %lu us for this process", gp.timeslice_us); }
++      if (gp.apply) nvlog("vk: Game Mode GPU priority: interleave HIGH, timeslice %lu us for this process", gp.timeslice_us);
++      const char *wsp = getenv("NVRM_TSG_WS_PRIO");
++      const int wsp_on = !(wsp && wsp[0] == '0');
++      if (wsp_on && !g_live_pre.pinned && !gp.apply && !g_live_pre.is_game) {
++          const char *me = getprogname();
++          if (me && !strcmp(me, "WindowServer")) {
++              setenv("NVRM_TSG_Q0_HIGH", "1", 0);
++              setenv("NVRM_TSG_TIMESLICE_US", "4000", 0);
++              nvlog("vk: TSG WS priority: WindowServer -> interleave HIGH, timeslice 4000 us (NVRM_TSG_WS_PRIO)");
++          } else if (me && strcmp(me, "loginwindow") != 0 && strcmp(me, "Dock") != 0 && strcmp(me, "avconferenced") != 0) {
++              setenv("NVRM_TSG_Q0_HIGH", "0", 0);
++              setenv("NVRM_TSG_TIMESLICE_US", "1000", 0);
++              nvlog("vk: TSG WS priority: %s -> interleave LOW, timeslice 1000 us (NVRM_TSG_WS_PRIO)", me);
++          }
++      } }
+     VKCK(pvkCreateDevice(g_pdev, &dci, NULL, &g_dev), "vkCreateDevice");
+     nvmtl_live_start(g_live_pre.raise_sw, g_live_pre.lower_sw, g_live_pre.is_game, g_live_pre.pinned);
+     DEVICE_FNS(LOAD_D)
+@@ -1735,7 +1760,11 @@ static void image_pool_release(nvk_image *out);
+ #define NVMTL_BUFPARK_N     32
+ #define NVMTL_BUFPARK_BYTES (1024ull << 20)
+ #define NVMTL_BUFPARK_MAX1  (512ull << 20)
++#define NVMTL_BUFPARK_BYTES_SMALL (256ull << 20)
++#define NVMTL_BUFPARK_MAX1_SMALL  (64ull << 20)
+ #define NVMTL_BUFPARK_AGE_NS (5000000000ull)   /* parked memory (system RAM is wired) is let go after 5 s unused */
++static uint64_t bpark_max_bytes(void) { return nvmtl_vk_small_vram() ? NVMTL_BUFPARK_BYTES_SMALL : NVMTL_BUFPARK_BYTES; }
++static uint64_t bpark_max1_bytes(void) { return nvmtl_vk_small_vram() ? NVMTL_BUFPARK_MAX1_SMALL : NVMTL_BUFPARK_MAX1; }
+ static pthread_mutex_t g_bpark_lock = PTHREAD_MUTEX_INITIALIZER;
+ static nvk_buffer g_bpark[NVMTL_BUFPARK_N];
+ static unsigned g_bpark_n;
+@@ -1791,7 +1820,7 @@ static int bpark_take(size_t size, int host_visible, nvk_buffer *out)
+     atomic_fetch_add(&g_bpark_reused, 1); bpark_census("reuse");
+     return 0;
+ }
+-static void bpark_drain_private(void)
++static unsigned bpark_drain_private(void)
+ {
+     nvk_buffer out[NVMTL_BUFPARK_N]; unsigned nout = 0;
+     pthread_mutex_lock(&g_bpark_lock);
+@@ -1804,6 +1833,21 @@ static void bpark_drain_private(void)
+     for (unsigned k = 0; k < nout; k++) bpark_free(&out[k]);
+     if (nout) { atomic_fetch_add(&g_bpark_drained, nout);
+         nvlog("buffer park: VRAM wall refused - drained %u parked Private buffers", nout); }
++    return nout;
++}
++static _Thread_local int t_in_pressure_drain;
++static int nvmtl_vk_pressure_drain(void)
++{
++    if (t_in_pressure_drain) return 0;
++    t_in_pressure_drain = 1;
++    unsigned n = bpark_drain_private();
++    int ran = (n > 0);
++    if (g_pressure_drain_fn) {
++        g_pressure_drain_fn();
++        ran = 1;
++    }
++    t_in_pressure_drain = 0;
++    return ran;
+ }
+ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer *out);
+ static pthread_mutex_t nvmtl_submit_mutex;
+@@ -1998,9 +2042,12 @@ static int nvmtl_vk_buffer_create_body(size_t size, int host_visible, nvk_buffer
+         int bgate = nvmtl_vk_vram_wall(mr.size, &bfree, &bbud, &bused, &bmeas);
+         VkResult br = bgate ? VK_ERROR_OUT_OF_DEVICE_MEMORY
+                             : nvmtl_opaque_AllocateMemory(g_dev, &mai, NULL, &out->mem);
++        if (br == VK_ERROR_OUT_OF_DEVICE_MEMORY && !bgate && nvmtl_vk_pressure_drain()) {
++            br = nvmtl_opaque_AllocateMemory(g_dev, &mai, NULL, &out->mem);
++        }
+         if (br != VK_SUCCESS) {
+             g_buf_vram_refused++;
+-            bpark_drain_private();
++            if (bgate) bpark_drain_private();
+             nvlog("vk: private buffer of %zu bytes REFUSED VRAM (%s) -> %d: %llu MB free, %llu MB headroom, "
+                   "heapUsage %llu of budget %llu MB (%s), %llu buffers live, %llu refused so far "
+                   "- the caller places it in system memory",
+@@ -2467,7 +2514,8 @@ uint64_t nvmtl_vk_working_set(void)
+           res2 = !(w && w[0] == '0') && g_sparse && !(e && e[0] == '1'); }
+       if (res2 && card) return card; }
+     static long long ovr = -2; if (ovr == -2) { const char *e = getenv("NVMTL_VRAM_WS_NONIMAGE_MB"); ovr = (e && *e) ? atoll(e) : -1; }
+-    uint64_t nonimg = ovr >= 0 ? (uint64_t)ovr << 20 : NVMTL_VRAM_NONIMAGE;
++    uint64_t nonimg = ovr >= 0 ? (uint64_t)ovr << 20
++                               : (nvmtl_vk_small_vram() ? card / 3 : NVMTL_VRAM_NONIMAGE);
+     if (u > g_vram_bytes && u - g_vram_bytes > nonimg) nonimg = u - g_vram_bytes;
+     uint64_t reserve = NVMTL_VRAM_HEADROOM + nonimg;
+     uint64_t room = b > reserve ? b - reserve : 0;
+@@ -2526,7 +2574,11 @@ static VkResult nvmtl_vk_alloc_image_mem(const VkMemoryRequirements *mr, VkDevic
+     uint64_t bud = 0, used = 0, freev = 0; int measured = 0;
+     int gate = nvmtl_vk_vram_wall(mr->size, &freev, &bud, &used, &measured);
+     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+-    if (!gate) r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
++    if (!gate) {
++        r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
++        if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && nvmtl_vk_pressure_drain())
++            r = pvkAllocateMemory(g_dev, &mai, NULL, mem);
++    }
+     else nvlog("vk: soft VRAM gate: %llu MB free on the card, this %s image wants %llu MB + %llu MB headroom -> SYSTEM MEMORY (heapUsage %llu of budget %llu MB, %s)",
+                (unsigned long long)(freev >> 20), what, (unsigned long long)(mr->size >> 20),
+                (unsigned long long)(nvmtl_vk_headroom_eff(bud, measured) >> 20), (unsigned long long)(used >> 20),
+@@ -4055,8 +4107,11 @@ static int nvmtl_dwit_ready(void)
+ static int nvmtl_order_barrier_on(void)
+ {
+     static int on = -1;
+-    if (on < 0) { const char *e = getenv("NVMTL_NO_ORDER_BARRIER"); on = !(e && e[0] == '1');
+-        nvlog("vk: ordering barrier after every compute dispatch and render pass %s", on ? "ON" : "OFF (NVMTL_NO_ORDER_BARRIER=1)"); }
++    if (on < 0) {
++        const char *e = getenv("NVMTL_NO_ORDER_BARRIER");
++        on = !(e && e[0] == '1');
++        nvlog("vk: ordering barrier after every compute dispatch and render pass %s", on ? "ON" : "OFF (NVMTL_NO_ORDER_BARRIER=1)");
++    }
+     return on;
+ }
+ static void nvmtl_order_barrier(nvk_cmdbuf *c)
+@@ -8241,6 +8296,51 @@ static int nvmtl_counter_flush(nvk_cmdbuf *c);
+ static void nvmtl_counter_retire(nvk_cmdbuf *c);
+ static int nvmtl_counter_reset_finish(nvk_cmdbuf *c, VkCommandBuffer *reset);
+ static int g_pt_left; static uint64_t g_pt_seq;
++static pthread_mutex_t g_pt_log_lock = PTHREAD_MUTEX_INITIALIZER;
++static FILE *g_pt_file;
++static void nvmtl_pt_dir(char *out, size_t cap)
++{
++    char ucd[PATH_MAX];
++    const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
++    const char *me = getprogname();
++    if (n > 0 && n <= sizeof ucd && me && *me) {
++        char d1[PATH_MAX];
++        snprintf(d1, sizeof d1, "%s/%s", ucd, me);
++        mkdir(d1, 0755);
++        snprintf(out, cap, "%s/%s/nvmtl", ucd, me);
++        mkdir(out, 0755);
++        return;
++    }
++    const char *td = getenv("TMPDIR");
++    snprintf(out, cap, "%s", td && *td ? td : "/tmp");
++}
++static FILE *nvmtl_pt_file_locked(void)
++{
++    if (!g_pt_file) {
++        char dir[PATH_MAX], fp[PATH_MAX];
++        nvmtl_pt_dir(dir, sizeof dir);
++        snprintf(fp, sizeof fp, "%s/passtime-%d.log", dir, (int)getpid());
++        g_pt_file = fopen(fp, "a");
++    }
++    return g_pt_file;
++}
++void nvmtl_vk_pt_log_pso(uint32_t hv, uint32_t hf, const char *vname, const char *fname, const char *stats, char *spv_dir, size_t spv_dir_cap)
++{
++    if (spv_dir && spv_dir_cap) {
++        char dir[PATH_MAX];
++        nvmtl_pt_dir(dir, sizeof dir);
++        snprintf(spv_dir, spv_dir_cap, "%s/pstat", dir);
++        mkdir(spv_dir, 0755);
++    }
++    pthread_mutex_lock(&g_pt_log_lock);
++    FILE *pf = nvmtl_pt_file_locked();
++    if (pf) {
++        fprintf(pf, "ptpso vs %08x fs %08x vname=%s fname=%s | %s\n", hv, hf,
++                vname && *vname ? vname : "-", fname && *fname ? fname : "-", stats && *stats ? stats : "-");
++        fflush(pf);
++    }
++    pthread_mutex_unlock(&g_pt_log_lock);
++}
+ void nvmtl_vk_pt_note(nvk_cmdbuf *c, uint32_t fs)
+ {
+     if (!c || !c->pt_open || !c->pt_pool || c->pt_n >= 128 || !fs) return;
+@@ -8248,6 +8348,24 @@ void nvmtl_vk_pt_note(nvk_cmdbuf *c, uint32_t fs)
+ }
+ int nvmtl_pt_armed(void)
+ {
++    static int ws_pt = -1;
++    static int ws_tok = -1;
++    if (ws_pt < 0) {
++        const char *e = getenv("NVMTL_WS_PASSTIME");
++        const char *me = getprogname();
++        ws_pt = (e && *e == '1' && me && !strcmp(me, "WindowServer")) ? 1 : 0;
++        if (ws_pt) {
++            if (notify_register_check("com.perf341.passtime", &ws_tok) != NOTIFY_STATUS_OK) ws_tok = -1;
++            else { int dummy = 0; notify_check(ws_tok, &dummy); }
++        }
++    }
++    if (ws_pt && ws_tok >= 0 && g_pt_left <= 0) {
++        int changed = 0;
++        if (notify_check(ws_tok, &changed) == NOTIFY_STATUS_OK && changed) {
++            g_pt_left = 600;
++            nvlog("passtime: ARMED for 600 passes via com.perf341.passtime");
++        }
++    }
+     static uint64_t next; uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     if (g_pt_left <= 0 && now >= next) { next = now + 250000000ull;
+         if (access(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request"), F_OK) == 0) { unlink(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request")); g_pt_left = 400; nvlog("passtime: ARMED for 400 passes"); } }
+@@ -8603,8 +8721,9 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
+     if (c->pt_pool && c->pt_n) {
+         uint64_t r[256] = {0}; const unsigned n = c->pt_n;
+         if (pvkGetQueryPoolResults(g_dev, (VkQueryPool)c->pt_pool, 0, 2 * n, sizeof(uint64_t) * 2 * n, r, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+-            static FILE *pf; if (!pf) { char fp[512]; const char *td = getenv("TMPDIR"); snprintf(fp, sizeof fp, "%s/nvmtl-passtime-%d.log", td && *td ? td : "/tmp", (int)getpid()); pf = fopen(fp, "a"); }
+             const double us = g_lim.timestampPeriod / 1000.0; const uint64_t mask = g_timestamp_bits >= 64 ? ~0ull : ((1ull << g_timestamp_bits) - 1);
++            pthread_mutex_lock(&g_pt_log_lock);
++            FILE *pf = nvmtl_pt_file_locked();
+             const uint64_t seq = ++g_pt_seq;
+             for (unsigned i = 0; pf && i < n; i++) {
+                 const double gpu = (double)((r[2 * i + 1] - r[2 * i]) & mask) * us;
+@@ -8613,6 +8732,7 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
+                         c->pt_fs[i][0], c->pt_fs[i][1], c->pt_fs[i][2], c->pt_fs[i][3]);
+             }
+             if (pf) fflush(pf);
++            pthread_mutex_unlock(&g_pt_log_lock);
+         }
+         pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_pool, NULL); c->pt_pool = NULL; c->pt_n = 0;
+     }
+@@ -8701,14 +8821,15 @@ static void nvmtl_vk_buffer_destroy_body(nvk_buffer *b)
+ void nvmtl_vk_buffer_retire(nvk_buffer *b)
+ {
+     if (g_state != 1 || !b || !b->buf) return;
+-    if (!bpark_on() || b->pool || b->placed || b->imported || b->moff || !b->mem || !b->alloc || b->alloc > NVMTL_BUFPARK_MAX1) {
++    if (!bpark_on() || b->pool || b->placed || b->imported || b->moff || !b->mem || !b->alloc || b->alloc > bpark_max1_bytes()) {
+         nvmtl_vk_buffer_destroy(b); return; }
+     const uint64_t t0 = nvmtl_perf_now();
+     const size_t n = b->size;
+     nvk_buffer ev[NVMTL_BUFPARK_N + 1]; unsigned nev = 0;
+     pthread_mutex_lock(&g_bpark_lock);
+     const uint64_t pnow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+-    while (g_bpark_n && (g_bpark_n >= NVMTL_BUFPARK_N || g_bpark_bytes + b->alloc > NVMTL_BUFPARK_BYTES
++    const uint64_t bpark_cap = bpark_max_bytes();
++    while (g_bpark_n && (g_bpark_n >= NVMTL_BUFPARK_N || g_bpark_bytes + b->alloc > bpark_cap
+                          || pnow - g_bpark[0].parked_ns > NVMTL_BUFPARK_AGE_NS)) {
+         ev[nev++] = g_bpark[0]; g_bpark_bytes -= g_bpark[0].alloc;
+         memmove(&g_bpark[0], &g_bpark[1], (g_bpark_n - 1) * sizeof g_bpark[0]); g_bpark_n--; }
+@@ -9127,11 +9248,15 @@ static int nvmtl_hp_share_on(void)
+ }
+ static void nvmtl_hp_expire(void)
+ {
+-    unsigned char gone[NVMTL_IC_SLOTS][NVMTL_IC_PAYLOAD];
+-    pthread_mutex_lock(&g_hp_lock);
+-    const int n = nvmtl_ic_expire(&g_hp_ic, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), 2000000000ull, 0, gone, NVMTL_IC_SLOTS);
+-    pthread_mutex_unlock(&g_hp_lock);
+-    for (int i = 0; i < n; i++) { nvk_buffer b; memcpy(&b, gone[i], sizeof b); nvmtl_vk_buffer_destroy(&b); }
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    for (;;) {
++        unsigned char gone[64][NVMTL_IC_PAYLOAD];
++        pthread_mutex_lock(&g_hp_lock);
++        const int n = nvmtl_ic_expire(&g_hp_ic, now, 2000000000ull, 0, gone, 64);
++        pthread_mutex_unlock(&g_hp_lock);
++        for (int i = 0; i < n; i++) { nvk_buffer b; memcpy(&b, gone[i], sizeof b); nvmtl_vk_buffer_destroy(&b); }
++        if (n < 64) break;
++    }
+ }
+ /* 1 and *tmp filled when a lease serves these pages; 0 when the caller imports them itself. */
+ static int nvmtl_hp_lease(void *base, size_t bytes, nvk_buffer *tmp)
+@@ -11048,6 +11173,18 @@ int nvmtl_vk_image_create_buffer_alias(uint32_t w, uint32_t h, uint32_t vkfmt, u
+     else { nvmtl_commit_image(&pending); *out = pending; }
+     return result;
+ }
++typedef struct {
++    uint32_t vkfmt, bpp;
++    uint8_t a8, wantS, wantR, linmod;
++    int8_t ok;
++    uint8_t storage, render, mutable_ok;
++    uint32_t vmask, nlist;
++    VkFormat vlist[32];
++} nvmtl_buf_alias_fmt_entry;
++static pthread_mutex_t g_buf_alias_fmt_lock = PTHREAD_MUTEX_INITIALIZER;
++static nvmtl_buf_alias_fmt_entry g_buf_alias_fmt_cache[32];
++static uint32_t g_buf_alias_fmt_count;
++
+ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
+                                        const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out)
+ {
+@@ -11061,16 +11198,95 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
+         nvlog("buffer texture: bytesPerRow %zu is not a multiple of 32 B (the texture header's linear pitch unit)", row_pitch); return -1; }
+     if (offset > b->size || (size_t)row_pitch * (h - 1) + (size_t)w * bpp > b->size - offset) {
+         nvlog("buffer texture: %ux%u at offset %zu pitch %zu overruns the %zu-byte buffer", w, h, offset, row_pitch, b->size); return -1; }
+-    PFN_vkGetPhysicalDeviceFormatProperties gfp = (PFN_vkGetPhysicalDeviceFormatProperties)pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceFormatProperties");
+-    VkFormatProperties fp; memset(&fp, 0, sizeof fp);
+-    if (gfp) gfp(g_pdev, (VkFormat)vkfmt, &fp);
+-    VkFormatFeatureFlags lf = fp.linearTilingFeatures;
+-    if (!(lf & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) { nvlog("buffer texture: VkFormat %u cannot be sampled LINEAR (features 0x%x)", vkfmt, (unsigned)lf); return -1; }
+-    int wantS = storage, wantR = render;
+-    storage = storage && !a8 && (lf & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+-    render = render && (lf & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
+-    if (wantS != storage || wantR != render)
+-        nvlog("buffer texture: VkFormat %u linear features 0x%x drop%s%s", vkfmt, (unsigned)lf, wantS != storage ? " ShaderWrite" : "", wantR != render ? " RenderTarget" : "");
++    const uint8_t key_a8 = a8 ? 1 : 0, key_s = storage ? 1 : 0, key_r = render ? 1 : 0, key_lm = g_linmod ? 1 : 0;
++    nvmtl_buf_alias_fmt_entry ce;
++    int cached = 0;
++    pthread_mutex_lock(&g_buf_alias_fmt_lock);
++    for (uint32_t i = 0; i < g_buf_alias_fmt_count; i++) {
++        const nvmtl_buf_alias_fmt_entry *e = &g_buf_alias_fmt_cache[i];
++        if (e->vkfmt == vkfmt && e->bpp == bpp && e->a8 == key_a8 && e->wantS == key_s && e->wantR == key_r && e->linmod == key_lm) {
++            ce = *e; cached = 1; break;
++        }
++    }
++    pthread_mutex_unlock(&g_buf_alias_fmt_lock);
++
++    VkFormat vlist[32];
++    uint32_t vmask = 0, nlist = 0;
++    int mutable_ok = 0;
++    if (cached) {
++        if (!ce.ok) return -1;
++        storage = ce.storage; render = ce.render;
++        vmask = ce.vmask; nlist = ce.nlist; mutable_ok = ce.mutable_ok;
++        if (nlist) memcpy(vlist, ce.vlist, nlist * sizeof(VkFormat));
++    } else {
++        PFN_vkGetPhysicalDeviceFormatProperties gfp = (PFN_vkGetPhysicalDeviceFormatProperties)pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceFormatProperties");
++        VkFormatProperties fp; memset(&fp, 0, sizeof fp);
++        if (gfp) gfp(g_pdev, (VkFormat)vkfmt, &fp);
++        VkFormatFeatureFlags lf = fp.linearTilingFeatures;
++        memset(&ce, 0, sizeof ce);
++        ce.vkfmt = vkfmt; ce.bpp = bpp; ce.a8 = key_a8; ce.wantS = key_s; ce.wantR = key_r; ce.linmod = key_lm;
++        if (!(lf & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
++            nvlog("buffer texture: VkFormat %u cannot be sampled LINEAR (features 0x%x)", vkfmt, (unsigned)lf);
++            ce.ok = 0;
++            pthread_mutex_lock(&g_buf_alias_fmt_lock);
++            if (g_buf_alias_fmt_count < (uint32_t)(sizeof g_buf_alias_fmt_cache / sizeof *g_buf_alias_fmt_cache))
++                g_buf_alias_fmt_cache[g_buf_alias_fmt_count++] = ce;
++            pthread_mutex_unlock(&g_buf_alias_fmt_lock);
++            return -1;
++        }
++        int wantS = storage, wantR = render;
++        storage = storage && !a8 && (lf & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
++        render = render && (lf & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
++        if (wantS != storage || wantR != render)
++            nvlog("buffer texture: VkFormat %u linear features 0x%x drop%s%s", vkfmt, (unsigned)lf, wantS != storage ? " ShaderWrite" : "", wantR != render ? " RenderTarget" : "");
++        const VkImageUsageFlags probe_usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
++            | (storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (render ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
++        const VkFormat *vtbl = NULL;
++        const uint32_t vtbln = a8 ? 0 : nvmtl_vk_view_group(bpp, &vtbl);
++        if (vtbln) {
++            const VkFormatFeatureFlags need = nvmtl_vk_usage_features(probe_usage);
++            int self_listed = 0;
++            for (uint32_t i = 0; i < vtbln && nlist < (uint32_t)(sizeof vlist / sizeof *vlist); i++) {
++                VkFormatProperties pp; memset(&pp, 0, sizeof pp);
++                if (gfp) gfp(g_pdev, vtbl[i], &pp);
++                if ((pp.linearTilingFeatures & need) != need) continue;
++                if ((uint32_t)vtbl[i] == vkfmt) self_listed = 1;
++                vlist[nlist++] = vtbl[i];
++                vmask |= 1u << i;
++            }
++            if (!self_listed || nlist < 2) {
++                if (nlist) nvlog("buffer texture: VkFormat %u stays single-format - only %u of its %u same-size format(s) are supported LINEAR for usage 0x%x%s",
++                                 vkfmt, nlist, vtbln, (unsigned)probe_usage, self_listed ? "" : " and its own format is not among them");
++                vmask = 0; nlist = 0;
++            }
++        }
++        if (nlist) {
++            PFN_vkGetPhysicalDeviceImageFormatProperties2 gif = (PFN_vkGetPhysicalDeviceImageFormatProperties2)pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceImageFormatProperties2");
++            VkImageFormatListCreateInfo qfl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, nlist, vlist };
++            VkPhysicalDeviceImageDrmFormatModifierInfoEXT qmi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &qfl,
++                0 , VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
++            VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, g_linmod ? (void *)&qmi : (void *)&qfl,
++                (VkFormat)vkfmt, VK_IMAGE_TYPE_2D, g_linmod ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : VK_IMAGE_TILING_LINEAR,
++                probe_usage, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT };
++            VkImageFormatProperties2 qo; memset(&qo, 0, sizeof qo); qo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
++            VkResult qr = gif ? gif(g_pdev, &qi, &qo) : VK_ERROR_EXTENSION_NOT_PRESENT;
++            if (qr == VK_SUCCESS) { mutable_ok = 1; }
++            else { nvlog("buffer texture: VkFormat %u stays single-format - a mutable image over its %u same-size format(s) is refused (VkResult %d%s)",
++                         vkfmt, nlist, (int)qr, gif ? "" : ", no vkGetPhysicalDeviceImageFormatProperties2"); vmask = 0; nlist = 0; }
++        }
++        ce.ok = 1; ce.storage = storage ? 1 : 0; ce.render = render ? 1 : 0;
++        ce.mutable_ok = mutable_ok ? 1 : 0; ce.vmask = vmask; ce.nlist = nlist;
++        if (nlist) memcpy(ce.vlist, vlist, nlist * sizeof(VkFormat));
++        pthread_mutex_lock(&g_buf_alias_fmt_lock);
++        int exists = 0;
++        for (uint32_t i = 0; i < g_buf_alias_fmt_count; i++) {
++            const nvmtl_buf_alias_fmt_entry *e = &g_buf_alias_fmt_cache[i];
++            if (e->vkfmt == vkfmt && e->bpp == bpp && e->a8 == key_a8 && e->wantS == key_s && e->wantR == key_r && e->linmod == key_lm) { exists = 1; break; }
++        }
++        if (!exists && g_buf_alias_fmt_count < (uint32_t)(sizeof g_buf_alias_fmt_cache / sizeof *g_buf_alias_fmt_cache))
++            g_buf_alias_fmt_cache[g_buf_alias_fmt_count++] = ce;
++        pthread_mutex_unlock(&g_buf_alias_fmt_lock);
++    }
+     memset(out, 0, sizeof *out); out->w = w; out->h = h; out->mips = 1; out->fmt = vkfmt; out->bpp = bpp;
+     out->storage = storage ? 1 : 0; out->mtl_type = 2; out->layers = 1;
+     VkSubresourceLayout pl = { 0, 0, (VkDeviceSize)row_pitch, 0, 0 };
+@@ -11081,49 +11297,10 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
+         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+             | (storage ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (render ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),
+         VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_PREINITIALIZED };
+-    /* Name every format of this texture's own size that the device will carry for this tiling and
+-       usage, so that a view of any of them is legal. A format that cannot be proved supported is
+-       left out, because naming it would fail the whole vkCreateImage, and the mask of the ones
+-       that made it in is kept on the image so a view of an unlisted format stays refused. */
+-    uint32_t vmask = 0;
+-    const VkFormat *vtbl = NULL;
+-    const uint32_t vtbln = a8 ? 0 : nvmtl_vk_view_group(bpp, &vtbl);
+-    VkFormat vlist[32];
+-    uint32_t nlist = 0;
+-    VkImageFormatListCreateInfo fl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, ici.pNext, 0, vlist };
+-    if (vtbln) {
+-        const VkFormatFeatureFlags need = nvmtl_vk_usage_features(ici.usage);
+-        int self_listed = 0;
+-        for (uint32_t i = 0; i < vtbln && nlist < (uint32_t)(sizeof vlist / sizeof *vlist); i++) {
+-            VkFormatProperties pp; memset(&pp, 0, sizeof pp);
+-            if (gfp) gfp(g_pdev, vtbl[i], &pp);
+-            if ((pp.linearTilingFeatures & need) != need) continue;
+-            if ((uint32_t)vtbl[i] == vkfmt) self_listed = 1;
+-            vlist[nlist++] = vtbl[i];
+-            vmask |= 1u << i;
+-        }
+-        /* An image has to name its own format. If it did not survive the filter then this size
+-           group cannot describe it, so fall through to a single-format image rather than build a
+-           list the driver will reject. */
+-        if (!self_listed || nlist < 2) {
+-            if (nlist) nvlog("buffer texture: VkFormat %u stays single-format - only %u of its %u same-size format(s) are supported LINEAR for usage 0x%x%s",
+-                             vkfmt, nlist, vtbln, (unsigned)ici.usage, self_listed ? "" : " and its own format is not among them");
+-            vmask = 0; nlist = 0;
+-        }
+-    }
+-    if (nlist) {
+-        PFN_vkGetPhysicalDeviceImageFormatProperties2 gif = (PFN_vkGetPhysicalDeviceImageFormatProperties2)
+-            pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceImageFormatProperties2");
+-        VkImageFormatListCreateInfo qfl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, nlist, vlist };
+-        VkPhysicalDeviceImageDrmFormatModifierInfoEXT qmi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT, &qfl,
+-            0 , VK_SHARING_MODE_EXCLUSIVE, 0, NULL };
+-        VkPhysicalDeviceImageFormatInfo2 qi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, g_linmod ? (void *)&qmi : (void *)&qfl,
+-            ici.format, ici.imageType, ici.tiling, ici.usage, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT };
+-        VkImageFormatProperties2 qo; memset(&qo, 0, sizeof qo); qo.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+-        VkResult qr = gif ? gif(g_pdev, &qi, &qo) : VK_ERROR_EXTENSION_NOT_PRESENT;
+-        if (qr == VK_SUCCESS) { ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; fl.viewFormatCount = nlist; ici.pNext = &fl; }
+-        else { nvlog("buffer texture: VkFormat %u stays single-format - a mutable image over its %u same-size format(s) is refused (VkResult %d%s)",
+-                     vkfmt, nlist, (int)qr, gif ? "" : ", no vkGetPhysicalDeviceImageFormatProperties2"); vmask = 0; nlist = 0; }
++    VkImageFormatListCreateInfo fl = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, ici.pNext, nlist, vlist };
++    if (mutable_ok && nlist) {
++        ici.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++        ici.pNext = &fl;
+     }
+     VKCK(nvmtl_opaque_CreateImage(g_dev, &ici, NULL, &out->img), "vkCreateImage(buffer texture)");
+     out->layout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+diff --git a/plugin/nvmtl_vk.h b/plugin/nvmtl_vk.h
+index 7366d13..8984eb4 100644
+--- a/plugin/nvmtl_vk.h
++++ b/plugin/nvmtl_vk.h
+@@ -572,3 +572,4 @@ int nvmtl_vk_surface_dirty(uint32_t surfaceID, uint32_t plane);
+ int nvmtl_vk_surface_dirty_try(uint32_t surfaceID, uint32_t plane);
+ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
+ int nvmtl_vk_accel_surface_wait(void);
++void nvmtl_vk_set_pressure_drain(void (*fn)(void));

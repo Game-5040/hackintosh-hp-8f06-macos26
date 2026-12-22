@@ -3,7 +3,7 @@
 > **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
 > **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
 >
-> - **当前系统与驱动基线（2026-12-15）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1**（16 GB Static BAR1 + 5 项安全缓存）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
+> - **当前系统与驱动基线（2026-12-22）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1**（16 GB Static BAR1 + 自编 `NVMTLDriver PerfPack P2-Async` 零残影版）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `3fc9f12`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
 > - **本机原创独立开源组件**：
 >   - 内置麦克风与 Siri（ACP6x PDM DMA kext + HAL DSP 插件）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
 >   - Blackwell GPU 温度读取（SMC `TG0D`/`TG0P`）：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)
@@ -34,7 +34,7 @@
 | 显示 / Metal 加速 | ✅ | NullMoth NVIDIA 驱动 **3.4.1**（内置 Blackwell NVENC） |
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon/Watchdog 记住亮度（见[第六节](#六硬件背光与亮度持久化)） |
-| HiDPI / 240 Hz 缩放 | ✅ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 解锁全档位 @ 240 Hz；**16 GB Static BAR1**（`ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1`）将 5070 12 GB 纹理页表从 `54.1 ms` 提速 **13.0×** 至 **`4.10 ms`**，叠加 5 项安全缓存 + Electron `--disable-zero-copy` 后 HiDPI 动画从 **`10.5 fps` 飙升至 `153.8 fps`（14.6×）**（见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
+| HiDPI / 240 Hz 缩放 | ✅ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 解锁全档位 @ 240 Hz；**16 GB Static BAR1**（`ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1`）将 5070 12 GB 纹理页表从 `54.1 ms` 提速 **13.0×** 至 **`4.10 ms`**，叠加 5 项安全缓存 + Electron `--disable-zero-copy` + **`NVMTLDriver PerfPack P2-Async`**（绕过 `QuartzCore` 128-Pass 同步墙，访达台前调度 `32.2 → 54.5 fps` +69%、零残影零闪屏，见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
 | AMD 核显 (`1002:13C0`) | ❌ | 固件切混合模式后已可见，但无真机可用 RDNA2 APU 驱动，暂不可用（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)） |
 | Wi-Fi | ✅ | `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`） |
 | 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
@@ -512,6 +512,27 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 3. **根因 #3 — Electron/Chromium 零拷贝显存风暴（[`tools/hidpi/antigravity-smooth.sh`](tools/hidpi/antigravity-smooth.sh)）**：
    - Antigravity 等 Electron 应用默认开启 `--enable-zero-copy --enable-gpu-memory-buffer-compositor-resources`，在 NullMoth 下每帧新建/销毁 `11.5 MB` `IOSurface` 触发 ~50 次/秒内核 `os_map_kernel_space` 风暴（5.5 s 狂刷 `273 次 / 3,099 MB`，把帧率拖回 `37 fps`）。
    - 通过原生自签启动器 `~/Applications/Antigravity Smooth.app`（保留本体签名与 macOS 26 `Assets.car` 液态玻璃图标，兼容自动更新与 `58321` 调试端口插件）传入 `NVMTL_PROCESS_ENV=1 NVRM_EVENT_WAIT=1` 与 `--disable-gpu-memory-buffer-compositor-resources --disable-zero-copy`，前台 5.4 s `VRAM alloc` 骤降至 **`5 次 / 30.6 MB`（下降 99% / 101×）**。
+
+## 3. macOS 26 访达台前调度深度攻关：`NVMTLDriver PerfPack v3.4.1 P2-Async`（`32.2 → 54.5 fps`，`[已验证]`）
+
+在解决上述三大显存瓶颈后，Safari 与常规应用已非常流畅，但 macOS 26 Tahoe **访达（Finder）在台前调度切换**仍仅 `32.2 fps`。2026-12-22 通过 600-Pass 硬件 GPU 时间戳探针（`VkQueryPool` + `VK_KHR_pipeline_executable_properties`）与 `QuartzCore` 反汇编完成闭环定位并落地零残影方案（工具与补丁见 [`tools/hidpi/install-nvmtl-perf341.sh`](tools/hidpi/install-nvmtl-perf341.sh) 与 [`tools/hidpi/perf341/nvmtl-v341-perfpack.patch`](tools/hidpi/perf341/nvmtl-v341-perfpack.patch)）：
+
+1. **排除着色器慢 / 寄存器溢出**：硬件探针实测 600 个 Pass 全部 `spillM=0`、`fillM=0`、`warps=48`（满占用），满载 128 Pass 的单个 CommandBuffer 在 RTX 5070 上仅耗时 **`2.07–3.40 ms`**。
+2. **定位真凶 — `QuartzCore` 非 Apple Silicon 128-Pass 同步墙**：反汇编 `CA::OGL::new_metal_context` 与 `CA::OGL::MetalContext::set_surface` 实锤，只要 GPU 不支持 `MTLGPUFamilyApple3`，`QuartzCore` 就会硬编码 `0xe38 = 128`——每切换 128 次离屏 Render Target 强行调用 `finish() → [cb waitUntilCompleted]`。Tahoe 访达台前调度单帧发出 ~150–300+ 离屏 Pass，令 `ws_main_thread` 40% 时间（`1,461 / 3,666` 样本）干等 GPU 排空。
+3. **残影审计与零竞态 `P2-Async` 实现**：
+   - 逐行审计上游 `NullMoth-PerfPack` 并**彻底回退 4 处导致跨窗残影的高危并发/缓存补丁**（`nvmtlSubmitAhead` 拆锁提前 `MarkScheduled`、`nvmtl_bl_slot` TLS 纪元 ABA 竞态、`NVMTL_SURF_IMG_PARK` 无 fence 停放池、`nvmtl_fence_pool`）；
+   - 保留 100% 零竞态优化：`NVMTL_IC_SLOTS 128→512`（分批过期）、`_g_mm` O(1) 哈希索引、32 槽只读 `buffer_alias` 格式缓存、`NVRM_TSG_WS_PRIO=1`（WindowServer 硬件 `HIGH/4000 us` 队列优先级）、`debug.nvrmfb_flip_latch=2` 守护；
+   - 新增精确作用域 **`NVMTL_WS_SET_SURF_ASYNC=1`**：仅在 `WindowServer` 且调用栈精确匹配 `MetalContext::finish → MetalContext::set_surface` 时将 `waitUntilCompleted` 降级为 `waitUntilScheduled`（保持同队列 FIFO 顺序、零闪屏零残影；截屏/睡眠/读回等其他调用 100% 不动）。
+
+| 方案（`1280×800 HiDPI @ 240 Hz` 访达台前调度） | 帧率 | `ws_main` `waitUntilCompleted` | `evt_waits/flip` | 视觉稳定性 |
+|---|---:|---:|---:|---|
+| `P0-Stable`（去残影基线 + TSG） | `32.2 fps` | `1,461` | `75.1` | 零残影零闪屏 |
+| **`P2-Async`（`NVMTL_WS_SET_SURF_ASYNC=1` + `HAZARD=0` + `IMAGE_GRACE=1`）** | **`54.5 fps`（+69%）** | **`0`（彻底清零）** | **`48.2`（-36%）** | **零残影零闪屏（推荐终版）** |
+| `P2-Combo`（叠加 `NVMTL_HAZARD=1`，淘汰） | `49.6 fps` | `0` | `51.4` | CPU 升至 93.7%（`nvmtlHzRestart` 拆 Pass） |
+| `P2-Fast`（`NVMTL_WS_FAST_RP=1` + `IMAGE_POOL=1`，淘汰） | `37.4 fps` | `0`（`heap_zero` 阻塞 ~360） | `63.7` | 出现轻微残影（永久禁用） |
+
+> - **边界说明**：访达 ↔ Safari（即便空白页）双原生 Liquid Glass 窗口同时 3D 缩放时 `marks/flip` 会从 `12.3` 增至 `19.5`（+59%）直接吃满 100% GPU，系 macOS 26 双玻璃图层叠加的物理上限；若需全场景满帧，可在「辅助功能 → 显示」开启「降低透明度」。
+> - **重装驱动后丢失 HiDPI 快速恢复**：NullMoth/1401 卸载重装会覆盖 `boot-args` 清掉 `nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1`，运行 `sudo bash tools/hidpi/restore-hidpi-bootargs.sh apply` 即可一键恢复并核验 16 GB BAR1 与 Display Override。
 
 ---
 

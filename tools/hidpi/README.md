@@ -8,6 +8,8 @@
 | [`tune-nvrm-conf.sh`](tune-nvrm-conf.sh) | 写入/回滚 `/Library/GPUBundles/nvmtl/nvrm610.conf` 5 项已验证零花屏缓存（保留原厂 5 行与 `NVMTL_NVENCVT=1`，自动禁用已知花屏项） | `sudo` + 1 次重启 |
 | [`probe-hidpi.sh`](probe-hidpi.sh) | 5 秒定量采样 `WindowServer` 热点与 `NVAccel`/`NVRMFB` 帧率、显存分配、锁等待计数（输出 ≤ 40 行） | `sudo` / 免重启 |
 | [`antigravity-smooth.sh`](antigravity-smooth.sh) | 构建自签启动器 `~/Applications/Antigravity Smooth.app`（含 macOS 26 `Assets.car` 图标，不动本体签名），通过 `open -a` 传入 `NVRM_EVENT_WAIT=1` 与 `--disable-gpu-memory-buffer-compositor-resources --disable-zero-copy`，消除 Electron 每帧 `11.5 MB` 显存风暴（降 99% / 101×） | 免 `sudo` / 免重启 |
+| [`install-nvmtl-perf341.sh`](install-nvmtl-perf341.sh) | 部署/回滚自编 **PerfPack v3.4.1 `P2-Async`** 用户态 `NVMTLDriver`（见 `perf341/` 源码补丁与预编译件）：剔除上游 4 处导致跨窗残影的高危竞态补丁，新增 `NVRM_TSG_WS_PRIO`、`debug.nvrmfb_flip_latch=2` 守护与 `NVMTL_WS_SET_SURF_ASYNC=1`（绕过 `QuartzCore` 非 Apple Silicon 128-Pass 同步墙，访达台前调度 **`32.2 → 54.5 fps`，+69%**，零残影零闪屏）；内置 AMFI 守卫、SHA256/dlopen 校验与一键 `--stock` 还原 | `sudo` + 1 次重启 |
+| [`restore-hidpi-bootargs.sh`](restore-hidpi-bootargs.sh) | 重装 NullMoth/1401 后一键恢复被清掉的 `nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1` 与 16 GB BAR1 Quirks，并核验内屏 Display Override（双备份 + 读回校验 + `rollback`） | `sudo` + 1 次重启 |
 | [`modes.c`](modes.c) | 枚举 CoreGraphics 暴露的所有显示模式并标出 HiDPI 项 | 免 `sudo` / 免重启 |
 
 ## 常用命令
@@ -24,9 +26,23 @@ sudo bash tools/hidpi/tune-nvrm-conf.sh apply
 bash tools/hidpi/antigravity-smooth.sh install
 bash tools/hidpi/antigravity-smooth.sh status
 
-# 4) 5 秒定量采样验证流畅度
+# 4) 安装/升级 PerfPack v3.4.1 P2-Async（需已关 AMFI：amfi_get_out_of_my_way=0x1，访达台前调度 32.2 → 54.5 fps，零残影零闪屏）
+sudo bash tools/hidpi/install-nvmtl-perf341.sh p2-async
+# 回滚至官方原版 v3.4.1：
+# sudo bash tools/hidpi/install-nvmtl-perf341.sh rollback --stock
+
+# 5) 重装 NullMoth/1401 后若丢失 HiDPI，一键恢复 nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1 + BAR1 + Display Override
+sudo bash tools/hidpi/restore-hidpi-bootargs.sh apply
+
+# 6) 5 秒定量采样验证流畅度
 sudo bash tools/hidpi/probe-hidpi.sh run verify
 ```
+
+> **重要避坑（实测淘汰/永久禁用项）**：
+> - `NVMTL_IMAGE_LAYOUT_GENERAL=1`：触发桌面闪屏与更严重卡顿；
+> - `NVMTL_HAZARD=1`（WindowServer）：频繁触发 `nvmtlHzRestart` 拆出额外空 Pass，实测从 `54.5 fps` 掉至 `49.6 fps`、CPU 升至 `93.7%`；
+> - `NVMTL_IMAGE_POOL=1`：每次扩池触发 `nvmtl_vk_heap_zero → vkWaitForFences`，直接在 `ws_main_thread` 上同步阻塞；
+> - 上游 `NullMoth-PerfPack` 的 `nvmtlSubmitAhead` 拆锁、`nvmtl_bl_slot` TLS 缓存、`NVMTL_SURF_IMG_PARK` 停放池存在并发/ABA 竞态，会引发跨窗口桌面残影，本目录 [`perf341/nvmtl-v341-perfpack.patch`](perf341/nvmtl-v341-perfpack.patch) 已全部回退至原版安全实现。
 
 ---
 
