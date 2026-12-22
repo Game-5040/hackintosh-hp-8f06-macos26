@@ -542,7 +542,7 @@ p2_async() {
   fi
   ok "NVMTLDriver 部署通过 (sha256=${got_sha:0:12})"
 
-  say "== 3/3 写入零闪屏配置（HAZARD=0, SET_SURF_ASYNC=1, FAST_RP=${fast_rp}, IMAGE_GRACE=1）=="
+  say "== 3/3 写入零闪屏零泄漏配置（HAZARD=0, SET_SURF_ASYNC=1, 无 IMAGE_GRACE 泄漏）=="
   if ! python3 - "${CONF}" "${fast_rp}" <<'PY'
 import sys
 p, fast_rp = sys.argv[1], sys.argv[2] == "1"
@@ -554,13 +554,12 @@ want = {
     "NVMTL_SURF_IMPORT_CACHE_IDLE_MS": "30000",
     "NVMTL_FC_SPEC": "1",
     "NVMTL_HAZARD": "0",
-    "NVMTL_IMAGE_GRACE": "1",
     "NVMTL_WS_SET_SURF_ASYNC": "1",
     "NVRM_TSG_WS_PRIO": "1",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_HAZARD_ONLY", "NVMTL_IMAGE_LAYOUT_GENERAL", "NVMTL_WS_PASSTIME",
-        "NVMTL_ASYNC_COMMIT", "NVK_HUGEPAGE", "NVRM_EVENT_WAIT", "NVMTL_SURF_IMG_PARK"}
+        "NVMTL_IMAGE_GRACE", "NVMTL_ASYNC_COMMIT", "NVK_HUGEPAGE", "NVRM_EVENT_WAIT", "NVMTL_SURF_IMG_PARK"}
 if fast_rp:
     want["NVMTL_WS_FAST_RP"] = "1"
     want["NVMTL_IMAGE_POOL"] = "1"

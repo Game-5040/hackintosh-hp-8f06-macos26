@@ -39,6 +39,7 @@ sudo bash tools/hidpi/probe-hidpi.sh run verify
 ```
 
 > **重要避坑（实测淘汰/永久禁用项）**：
+> - `NVMTL_IMAGE_GRACE=1`：触发上游 NullMoth v3.4.1 `nvmtl_vk.c` `pre->cb` 计数泄漏 Bug（`g_cmd_begun++` 未配对 `nvmtl_life_abandon()`），导致 `WindowServer` 死图回收队列堵死并漏光 ~8 GB VRAM，引发多窗口 `IOSurface` 导入失败变成全透明空壳/暗灰白板（`p2-async` 已默认移除并禁用）；
 > - `NVMTL_IMAGE_LAYOUT_GENERAL=1`：触发桌面闪屏与更严重卡顿；
 > - `NVMTL_HAZARD=1`（WindowServer）：频繁触发 `nvmtlHzRestart` 拆出额外空 Pass，实测从 `54.5 fps` 掉至 `49.6 fps`、CPU 升至 `93.7%`；
 > - `NVMTL_IMAGE_POOL=1`：每次扩池触发 `nvmtl_vk_heap_zero → vkWaitForFences`，直接在 `ws_main_thread` 上同步阻塞；

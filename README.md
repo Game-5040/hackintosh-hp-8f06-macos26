@@ -528,10 +528,11 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 | 方案（`1280×800 HiDPI @ 240 Hz` 访达台前调度） | 帧率 | `ws_main` `waitUntilCompleted` | `evt_waits/flip` | 视觉稳定性 |
 |---|---:|---:|---:|---|
 | `P0-Stable`（去残影基线 + TSG） | `32.2 fps` | `1,461` | `75.1` | 零残影零闪屏 |
-| **`P2-Async`（`NVMTL_WS_SET_SURF_ASYNC=1` + `HAZARD=0` + `IMAGE_GRACE=1`）** | **`54.5 fps`（+69%）** | **`0`（彻底清零）** | **`48.2`（-36%）** | **零残影零闪屏（推荐终版）** |
+| **`P2-Async`（`NVMTL_WS_SET_SURF_ASYNC=1` + `HAZARD=0`，禁用 `IMAGE_GRACE`）** | **`54.5 fps`（+69%）** | **`0`（彻底清零）** | **`48.2`（-36%）** | **零残影零闪屏零泄漏（推荐终版）** |
 | `P2-Combo`（叠加 `NVMTL_HAZARD=1`，淘汰） | `49.6 fps` | `0` | `51.4` | CPU 升至 93.7%（`nvmtlHzRestart` 拆 Pass） |
 | `P2-Fast`（`NVMTL_WS_FAST_RP=1` + `IMAGE_POOL=1`，淘汰） | `37.4 fps` | `0`（`heap_zero` 阻塞 ~360） | `63.7` | 出现轻微残影（永久禁用） |
 
+> - **严禁开启 `NVMTL_IMAGE_GRACE=1`**：上游 NullMoth v3.4.1 `nvmtl_vk.c` 的 pre-submit prologue `pre->cb` 只增 `g_cmd_begun++` 却未在退休时调 `nvmtl_life_abandon()`，开启 `NVMTL_IMAGE_GRACE=1` 会永久堵死 `g_grace_head` 回收并在 `WindowServer` 中漏光近 8 GB VRAM，导致客户端窗口变全透明空壳/暗灰白板（脚本已默认移除并禁用）。
 > - **边界说明**：访达 ↔ Safari（即便空白页）双原生 Liquid Glass 窗口同时 3D 缩放时 `marks/flip` 会从 `12.3` 增至 `19.5`（+59%）直接吃满 100% GPU，系 macOS 26 双玻璃图层叠加的物理上限；若需全场景满帧，可在「辅助功能 → 显示」开启「降低透明度」。
 > - **重装驱动后丢失 HiDPI 快速恢复**：NullMoth/1401 卸载重装会覆盖 `boot-args` 清掉 `nvfbhidpi=1 nvfbhdr=1 nvfbdsr=1`，运行 `sudo bash tools/hidpi/restore-hidpi-bootargs.sh apply` 即可一键恢复并核验 16 GB BAR1 与 Display Override。
 
