@@ -3,16 +3,17 @@
 > **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
 > **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
 >
-> - **当前系统与驱动基线（2026-12-22）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1**（16 GB Static BAR1 + 自编 `NVMTLDriver PerfPack P2-Async` 零残影版）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `3fc9f12`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
+> - **当前系统与驱动基线（2026-12-24）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · NullMoth NVIDIA **3.4.1**（16 GB Static BAR1 + 自编 `NVMTLDriver PerfPack P2-Async` 零残影版）· `SleepHalt` **2.7.1** + `s0ix-agent`（S0ix/Deep Idle 日用睡眠全通）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `3fc9f12`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
 > - **本机原创独立开源组件**：
->   - 内置麦克风与 Siri（ACP6x PDM DMA kext + HAL DSP 插件）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
+>   - **S0ix / Deep Idle 现代待机睡眠完整方案**（`SleepHalt.kext` v2.7.1 + `SSDT-LPS0` + `s0ix-agent`：RTX 5070 物理断电、0 RPM 停扇、合盖睡/开盖秒醒、Apple Watch 1.04 s 自动解锁）：[Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos)
+>   - 内置麦克风与 Siri（ACP6x PDM DMA kext v0.2.3 + HAL DSP 插件，支持 S0ix 睡醒恢复）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
 >   - Blackwell GPU 温度读取（SMC `TG0D`/`TG0P`）：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)
 >   - 关机变重启修复（xHCI PME + D3hot）：[Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
 >   - 连续互通相机能力位垫片（v1.1 进程白名单 + Metal 预热）：[Game-5040/continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps)
 >   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
 >   - AMD 触控板 GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳（146 Hz 零丢帧）：[Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)
 >   - NullMoth v3.4.1 `NVMTLDriver` 零残影性能优化包（`P2-Async`，绕过 `QuartzCore` 128-Pass 同步墙，`32.2 → 54.5 fps`）：[Game-5040/nvmtl-perfpack-macos](https://github.com/Game-5040/nvmtl-perfpack-macos)
-> - **当前主要缺口 / 已知 Bug**：无 S3 睡眠（仅 Modern Standby）；NullMoth 3.4.1 默认玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)；RTX 5070 12 GB 页表 12.4× 慢与 HiDPI 卡顿已于 12-15 通过 16 GB Static BAR1 + 安全缓存 + Electron 零拷贝修复彻底根治）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）。
+> - **当前主要缺口 / 已知 Bug**：NullMoth 3.4.1 默认玻璃图标残影（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)；RTX 5070 12 GB 页表 12.4× 慢与 HiDPI 卡顿已于 12-15 通过 16 GB Static BAR1 + 安全缓存 + Electron 零拷贝修复彻底根治）；AMD 核显 `1002:13C0` 暂无可用驱动（见[第五节](#五amd-核显100213c0驱动可能性与社区调研)）；电源键呼吸灯受限于硬件 `SLP_S0#` 不可软件控制。
 
 ## 机器基线
 
@@ -50,7 +51,7 @@
 | 关机断电 | ✅ | 自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos)（PM 树 `systemWillShutdown` 清 xHCI PME + D3hot，见[第十四节](#十四关机变重启自研-s5usbkillkext)） |
 | 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 基于上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.9 + `fand`/`cpuctl` + `CPUctl.app` 3.x（EC `0x37/0x38` 功耗墙 15–55 W 实测精准生效，见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
 | Windows / Ubuntu 三系统引导 | ✅ | `BlessOverride`（Windows）+ `OpenLinuxBoot` + `Ext4Dxe`（Ubuntu 直启内核） |
-| 睡眠 | ❌ | 固件仅声明 Modern Standby（无 S3） |
+| 睡眠（S0ix / Deep Idle） | ✅ | 自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos)（`SleepHalt.kext` v2.7.1 + `SSDT-LPS0` + `s0ix-agent` + `ACPCapture` v0.2.3）：零自旋 `MWAIT` + RTX 5070 物理断电（含 `01:00.1` 恢复消 15 s 唤醒卡顿）+ 0 RPM 停扇降温 + 合盖自动锁屏入睡（~15–25 s）+ 开盖 3 s 秒醒 + Apple Watch 1.04 s 自动解锁 + 纯电池稳态 `~14.7–16.8 W`（低于原生 Ubuntu `18.83 W`），见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent) |
 | 玻璃图标渲染残影 | ❌ | NullMoth 3.4.1 仍有；系统图标样式切「透明」可绕过 |
 
 ---
@@ -77,7 +78,7 @@
   - [十四、关机变重启：自研 `S5UsbKill.kext`](#十四关机变重启自研-s5usbkillkext)
   - [十五、风扇曲线、CPU 频率上限与 EC 功耗墙](#十五风扇曲线cpu-频率上限与-ec-功耗墙)
 - **第五阶段：未解决项与完整参考**
-  - [十六、未解决：睡眠](#十六未解决睡眠)
+  - [十六、S0ix 现代待机睡眠：自研 `SleepHalt.kext` + `s0ix-agent`](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent)
   - [十七、当前最终配置参考与驱动版本管理](#十七当前最终配置参考与驱动版本管理)
   - [十八、踩坑清单（速查）](#十八踩坑清单速查)
   - [十九、参考项目与致谢](#十九参考项目与致谢)
@@ -1084,7 +1085,7 @@ python3 usb-test.py --map    # 打印映射表
 | 蓝牙 | `Chipset: THIRD_PARTY_DONGLE`，重启后正常 |
 | 重启后 | 映射仍生效（`UTBMap.kext` 正常加载），蓝牙自动就绪 |
 
-> 本机没有 S3（固件只支持 Modern Standby），因此不存在"睡眠唤醒"这一项测试。
+> 2026-12-24 更新：本机现已通过自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos) 打通 S0ix / Deep Idle 睡眠，USB 键鼠、蓝牙与 Apple Watch 解锁在多次睡醒后均正常恢复（详见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent)）。
 
 ---
 
@@ -1541,13 +1542,21 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 
 ---
 
-# 十六、未解决：睡眠
+# 十六、S0ix 现代待机睡眠：自研 `SleepHalt.kext` + `s0ix-agent`
 
-- 固件 FADT 只声明 **Modern Standby**（`LOW_POWER_S0_IDLE_CAPABLE = 1`），没有 S3
-- `pmset -g log` 显示 `Sleep/Wakes since boot = 0`
-- BIOS 里没有 S3 选项
+> **独立开源仓库（含源码、预编译产物、一键安装/回滚脚本与完整逆向报告）**：[**Game-5040/s0ix-sleep-macos**](https://github.com/Game-5040/s0ix-sleep-macos)
 
-macOS 需要传统 S3 才能睡眠，无解。
+本机固件仅声明 **Modern Standby（`LOW_POWER_S0_IDLE_CAPABLE=1`）**，强行注入传统 `_S3` 会在 BIOS Resume 卡死。2026-12-23 至 12-24 经 Phase 0→3G 全链路逆向与实测，通过走 **Apple Deep Idle（sleep type 7 / S0ix）** 正式攻克无 S3 睡眠并毕业日用：
+
+| 维度 | 实机验收结论（`SleepHalt v2.7.1`，2026-12-24） |
+|---|---|
+| 深睡内核路径 | `SSDT-LPS0.aml` 对 Darwin 暴露 `\_SB.LPS0` / `\_GPE.LXEN`，`SleepHalt.kext` 通过 `pmKextRegister(102)` 补齐 AMD 缺失的主/从核 `cpuHalt` + `exitHalt`（零自旋 `MWAIT(0,1)` `loops=1`，31 从核 100% 命中，0 panic） |
+| 独显真断电与快速唤醒 | 在 `NVRM` 完成 `STANDBY` 后调用 `\_SB.PEP.GPOF/GPON`（`PG00._OFF/_ON`）物理切断/恢复 RTX 5070 供电（`VID 0x10DE→0xFFFF→0x10DE`），并同步保存/恢复伴随 `01:00.1` NVIDIA HDMI Audio PCI 头（`nvhda`），将唤醒从 15 s 压至 **~3 s** |
+| 风扇停转与功耗 | 入睡时 `EC 0x57 < 70 °C` 自动停扇 `0 RPM`（静睡期间 CPU `61→57 °C`、`59→55 °C` 反向降温），醒后立即回 `auto`；360 s 纯电池稳态功耗 **`~14.7–16.8 W`**（低于同机原生 Ubuntu 99.7% S0i3 的 `18.83 W`） |
+| 入睡提速 | `CoreRCPlugin.plist`（`CEC=false`，-30 s）+ `iognotifyto=1`（-89 s）+ `DarkWake Linger Duration=0`（-15 s），入睡耗时由 **~135 s 压缩至 ~15–25 s** |
+| 合盖睡 / 开盖醒 / Watch 解锁 | `s0ix-agent` 事件监听 `AppleClamshellState` 自动锁屏入睡；`SleepHalt` 放开 `GPE0 bit 7` 实现开盖秒醒；实测开盖后 **1.04 s** 完成 `Wi-Fi Ranging Code=0` + `AKS Unlock succeeded` 自动进桌面 |
+| 内置麦克风 | `ACPCapture.kext` 升级至 `v0.2.3`（`ensureAcpPoweredOn()`），连续多次睡醒完好 |
+| 硬件层不可控边界 | 电源键呼吸灯由 HP EC 固件随硬件 `SLP_S0#` 驱动，不可软件控制；AMD SMU `status=Fail/None` 因 macOS 无 `amdgpu` 驱动挂起核显 VCN/GFXOFF |
 
 ---
 
@@ -1561,7 +1570,8 @@ macOS 需要传统 S3 才能睡眠，无解。
 | `WTLWireless`（Core + Native + Bt 三合一） | **0.15.5**（`awdl-full-test`） | `watchthelight-labs/WTLWireless`（PR #17） |
 | `BlueToolFixup` | 2.7.2 | Acidanthera（`BrcmPatchRAM`） |
 | `LegionBtFix` / `BtLeDlFix` / `BtRpaFix` | 0.3.0 / 1.4.0 / 0.2.0 | `watchthelight-labs` / KSLengYu |
-| `ACPCapture.kext` + `ACPMicPlugin.driver` | **1.1.0**（kext 0.2.0） | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
+| `ACPCapture.kext` + `ACPMicPlugin.driver` | **1.1.0**（kext **0.2.3**，S0ix 睡醒恢复） | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
+| `SleepHalt.kext` + `SSDT-LPS0` + `s0ix-agent` | **2.7.1** | [Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos) |
 | `GPUTemp.kext` | 1.0.0 | [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) |
 | `S5UsbKill.kext` | 1.0 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) |
 | `ECFanPMIO.kext` + `fand`/`cpuctl`/`CPUctl.app` | 0.2.9 / 3.x | Fork of [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
