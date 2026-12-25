@@ -26,8 +26,10 @@ sudo bash tools/hidpi/tune-nvrm-conf.sh apply
 bash tools/hidpi/antigravity-smooth.sh install
 bash tools/hidpi/antigravity-smooth.sh status
 
-# 4) 安装/升级 PerfPack v3.4.1 P2-Async（需已关 AMFI：amfi_get_out_of_my_way=0x1，访达台前调度 32.2 → 54.5 fps，零残影零闪屏）
+# 4) 安装/升级 PerfPack v3.4.1 P2-Async（需已关 AMFI：amfi_get_out_of_my_way=0x1，访达台前调度 32.2 → 54.5 fps，含 NVRM_FLUSH_TIMEOUT_MS=30000 唤醒超时防护）
 sudo bash tools/hidpi/install-nvmtl-perf341.sh p2-async
+# 或仅放宽 S0ix 大显存唤醒超时（5000ms → 30000ms，零重编）：
+# sudo bash tools/hidpi/install-nvmtl-perf341.sh wake-timeout 30000
 # 回滚至官方原版 v3.4.1：
 # sudo bash tools/hidpi/install-nvmtl-perf341.sh rollback --stock
 

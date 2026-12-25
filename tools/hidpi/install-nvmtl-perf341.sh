@@ -14,6 +14,7 @@
 #   sudo bash tools/display-hidpi/install-nvmtl-perf341.sh p2-async
 #   sudo bash tools/display-hidpi/install-nvmtl-perf341.sh p2-combo
 #   sudo bash tools/display-hidpi/install-nvmtl-perf341.sh tune-safe
+#   sudo bash tools/display-hidpi/install-nvmtl-perf341.sh wake-timeout [30000|rollback]
 #   sudo bash tools/display-hidpi/install-nvmtl-perf341.sh rollback [--stock]
 set -euo pipefail
 
@@ -195,6 +196,7 @@ want = {
     "NVMTL_FC_SPEC": "1",
     "NVMTL_HAZARD": "0",
     "NVRM_TSG_WS_PRIO": "1",
+    "NVRM_FLUSH_TIMEOUT_MS": "30000",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_ASYNC_COMMIT", "NVMTL_IMAGE_POOL", "NVMTL_PRIVATE_POOL", "NVK_HUGEPAGE", "NVRM_EVENT_WAIT", "NVMTL_HAZARD_ONLY", "NVMTL_SURF_IMG_PARK", "NVMTL_WS_PASSTIME", "NVMTL_WS_SET_SURF_ASYNC", "NVMTL_WS_FAST_RP", "NVMTL_IMAGE_LAYOUT_GENERAL", "NVMTL_IMAGE_GRACE"}
@@ -349,6 +351,7 @@ want = {
     "NVMTL_FC_SPEC": "1",
     "NVMTL_HAZARD": "0",
     "NVRM_TSG_WS_PRIO": "1",
+    "NVRM_FLUSH_TIMEOUT_MS": "30000",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_HAZARD_ONLY", "NVMTL_ASYNC_COMMIT", "NVMTL_IMAGE_POOL", "NVMTL_PRIVATE_POOL", "NVMTL_IMAGE_GRACE", "NVMTL_IMAGE_LAYOUT_GENERAL", "NVK_HUGEPAGE", "NVRM_EVENT_WAIT", "NVMTL_WS_PASSTIME", "NVMTL_WS_SET_SURF_ASYNC", "NVMTL_WS_FAST_RP"}
@@ -453,6 +456,7 @@ want = {
     "NVMTL_IMAGE_POOL": "1",
     "NVMTL_PRIVATE_POOL": "1",
     "NVRM_TSG_WS_PRIO": "1",
+    "NVRM_FLUSH_TIMEOUT_MS": "30000",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_ASYNC_COMMIT", "NVK_HUGEPAGE", "NVRM_EVENT_WAIT", "NVMTL_SURF_IMG_PARK"}
@@ -556,6 +560,7 @@ want = {
     "NVMTL_HAZARD": "0",
     "NVMTL_WS_SET_SURF_ASYNC": "1",
     "NVRM_TSG_WS_PRIO": "1",
+    "NVRM_FLUSH_TIMEOUT_MS": "30000",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_HAZARD_ONLY", "NVMTL_IMAGE_LAYOUT_GENERAL", "NVMTL_WS_PASSTIME",
@@ -640,6 +645,7 @@ want = {
     "NVMTL_PRIVATE_POOL": "1",
     "NVMTL_WS_SET_SURF_ASYNC": "1",
     "NVRM_TSG_WS_PRIO": "1",
+    "NVRM_FLUSH_TIMEOUT_MS": "30000",
     "MESA_SHADER_CACHE_MAX_SIZE": "2G",
 }
 drop = {"NVMTL_IMAGE_LAYOUT_GENERAL", "NVMTL_WS_PASSTIME", "NVMTL_ASYNC_COMMIT",
@@ -690,13 +696,112 @@ PY
   say "退回纯 P0-Stable：sudo bash ${SELF} tune-safe && sudo shutdown -r now"
 }
 
+wake_timeout() {
+  local sub="${2:-30000}"
+  need_root wake-timeout "${sub}"
+  [ -f "${CONF}" ] || die "未检测到 ${CONF}"
+
+  if [ "${sub}" = "rollback" ]; then
+    local src_dir
+    src_dir="$(ls -dt "${BK_ROOT}"/nvmtl-perf341-waketo-2* 2>/dev/null | head -1 || true)"
+    if [ -n "${src_dir}" ] && [ -f "${src_dir}/nvrm610.conf" ]; then
+      cp -p "${src_dir}/nvrm610.conf" "${CONF}"
+      chown root:wheel "${CONF}"
+      chmod 644 "${CONF}"
+      ok "已从备份还原 nvrm610.conf（来源：${src_dir}）"
+    else
+      local bk_rb="${BK_ROOT}/nvmtl-perf341-waketo-rb-${TS}"
+      mkdir -p "${bk_rb}"
+      cp -p "${CONF}" "${bk_rb}/nvrm610.conf"
+      if ! python3 - "${CONF}" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().splitlines()
+out = [l for l in lines if not (("=" in l and not l.strip().startswith("#")) and l.split("=", 1)[0].strip() == "NVRM_FLUSH_TIMEOUT_MS")]
+open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
+for l in open(p, encoding="utf-8").read().splitlines():
+    s = l.strip()
+    if s and not s.startswith("#") and s.split("=", 1)[0].strip() == "NVRM_FLUSH_TIMEOUT_MS":
+        raise SystemExit("未清理 NVRM_FLUSH_TIMEOUT_MS")
+PY
+      then
+        cp -p "${bk_rb}/nvrm610.conf" "${CONF}"
+        chown root:wheel "${CONF}"
+        chmod 644 "${CONF}"
+        die "清理 NVRM_FLUSH_TIMEOUT_MS 失败，已自动回滚"
+      fi
+      chown root:wheel "${CONF}"
+      chmod 644 "${CONF}"
+      ok "已移除 NVRM_FLUSH_TIMEOUT_MS（备份：${bk_rb}/nvrm610.conf）"
+    fi
+    grep -E '^(NVMTL|NVK|NVRM|MESA)_' "${CONF}" | sed 's/^/  /'
+    say "需重启生效（注销不会重启 WindowServer）：sudo shutdown -r now"
+    return 0
+  fi
+
+  case "${sub}" in
+    ''|*[!0-9]*) die "超时毫秒数必须为正整数或 rollback（收到：${sub}）" ;;
+  esac
+  if [ "${sub}" -lt 5000 ] || [ "${sub}" -gt 120000 ]; then
+    die "安全守卫：NVRM_FLUSH_TIMEOUT_MS 范围限定为 5000..120000 ms（收到：${sub}）"
+  fi
+
+  local bk="${BK_ROOT}/nvmtl-perf341-waketo-${TS}"
+  mkdir -p "${bk}"
+  cp -p "${CONF}" "${bk}/nvrm610.conf"
+
+  if ! python3 - "${CONF}" "${sub}" <<'PY'
+import sys
+p, val = sys.argv[1], sys.argv[2]
+lines = open(p, encoding="utf-8").read().splitlines()
+out, written = [], False
+for l in lines:
+    if "=" in l and not l.strip().startswith("#"):
+        k = l.split("=", 1)[0].strip()
+        if k == "NVRM_FLUSH_TIMEOUT_MS":
+            if not written:
+                out.append(f"NVRM_FLUSH_TIMEOUT_MS={val}")
+                written = True
+            continue
+    out.append(l)
+if not written:
+    out.append(f"NVRM_FLUSH_TIMEOUT_MS={val}")
+open(p, "w", encoding="utf-8").write("\n".join(out) + "\n")
+
+actual = {}
+for l in open(p, encoding="utf-8").read().splitlines():
+    s = l.strip()
+    if not s or s.startswith("#"):
+        continue
+    if "=" not in s:
+        raise SystemExit(f"非法行: {s!r}")
+    k, v = s.split("=", 1)
+    actual[k.strip()] = v.strip()
+if actual.get("NVRM_FLUSH_TIMEOUT_MS") != val:
+    raise SystemExit(f"读回不匹配: {actual.get('NVRM_FLUSH_TIMEOUT_MS')!r} != {val!r}")
+PY
+  then
+    cp -p "${bk}/nvrm610.conf" "${CONF}"
+    chown root:wheel "${CONF}"
+    chmod 644 "${CONF}"
+    die "写入 NVRM_FLUSH_TIMEOUT_MS 校验失败，已自动回滚"
+  fi
+  chown root:wheel "${CONF}"
+  chmod 644 "${CONF}"
+  ok "已写入 NVRM_FLUSH_TIMEOUT_MS=${sub}（WindowServer 唤醒等待预算 5000ms -> ${sub}ms，不动二进制/EFI，备份：${bk}/nvrm610.conf）"
+  grep -E '^(NVMTL|NVK|NVRM|MESA)_' "${CONF}" | sed 's/^/  /'
+  say "生效方式：需重启生效（注销不会重启 WindowServer）：sudo shutdown -r now"
+  say "一键回滚：sudo bash ${SELF} wake-timeout rollback"
+}
+
 case "${ACTION}" in
-  status)     status ;;
-  apply)      apply ;;
-  p1-ws)      p1_ws 0 ;;
-  p1-profile) p1_ws 1 ;;
-  p2-async)   p2_async 0 ;;
-  tune-safe)  tune_safe "$@" ;;
-  rollback)   rollback "$@" ;;
-  *)          die "用法: bash ${SELF} status | sudo bash ${SELF} apply | sudo bash ${SELF} p2-async | sudo bash ${SELF} tune-safe | sudo bash ${SELF} rollback [--stock]" ;;
+  status)       status ;;
+  apply)        apply ;;
+  p1-ws)        p1_ws 0 ;;
+  p1-profile)   p1_ws 1 ;;
+  p2-async)     p2_async 0 ;;
+  tune-safe)    tune_safe "$@" ;;
+  wake-timeout) wake_timeout "$@" ;;
+  rollback)     rollback "$@" ;;
+  *)            die "用法: bash ${SELF} status | sudo bash ${SELF} apply | sudo bash ${SELF} p2-async | sudo bash ${SELF} tune-safe | sudo bash ${SELF} wake-timeout [30000|rollback] | sudo bash ${SELF} rollback [--stock]" ;;
 esac
