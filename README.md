@@ -501,8 +501,8 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
    - OpenRM 仅在 `BAR1 ≥ VRAM` 时启用 `scanout static-bar1`。5060（`8151 MB ≤ 8192 MB`）默认命中；5070（`12231 MB > 8192 MB`）被 `ResizeAppleGpuBars=0` 与 `NVRM::placeLargeBar1()` 8 GB 封顶拦在 `by-handle` 慢路径。
    - 在 `EFI/OC/config.plist` 设 **`UEFI.Quirks.ResizeGpuBars = 14`**、**`Booter.Quirks.ResizeAppleGpuBars = -1`**、`boot-args` 加 **`-nvrmkeepbar1`** 后，重启实测 `BAR1 16384 MB of 12231 MB VRAM -> scanout static-bar1`，`3200×2000` 纹理基准从 **`54.1 ms` → `4.10–4.20 ms`（提速 13.0×）**。
    - *已知纯视觉副作用*：由于 `IOPCIFamily` 接不住 16 GB BAR1，开机早期进度条会定格 ~5–8 s 直到 `NVRMFB` 接管，不影响系统速度与稳定性（已提议上游扩至 16 GB 自动放大）。
-2. **根因 #2 — 5 项零花屏缓存 + GPU 满频（解决 75.3% `nvRmApiSurfShare` 阻塞，[`tools/hidpi/tune-nvrm-conf.sh`](tools/hidpi/tune-nvrm-conf.sh)）**：
-   - 在 `/Library/GPUBundles/nvmtl/nvrm610.conf` 保留原厂 5 行与 `NVMTL_NVENCVT=1`，仅追加经验证 0 花屏的 5 项：`NVMTL_SURF_IMPORT_CACHE=1`、`NVMTL_HOST_PAGES_SHARE=1`、`NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048`、`NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000`、`NVMTL_FC_SPEC=1`，并配合 `gpuboost=1`。
+2. **根因 #2 — 4 项零花屏缓存 + GPU 满频（解决 75.3% `nvRmApiSurfShare` 阻塞，[`tools/hidpi/tune-nvrm-conf.sh`](tools/hidpi/tune-nvrm-conf.sh)）**：
+   - 在 `/Library/GPUBundles/nvmtl/nvrm610.conf` 保留原厂 5 行与 `NVMTL_NVENCVT=1`，仅追加经验证 0 花屏的 4 项：`NVMTL_SURF_IMPORT_CACHE=1`、`NVMTL_HOST_PAGES_SHARE=1`、`NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048`、`NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000`，并**必须锁定 `NVMTL_FC_SPEC=0`**（`NVMTL_FC_SPEC=1` 会导致 macOS 26 `RenderBox` 将全部静态 App 图标渲染为全透明；已踩坑机台可免重启运行 [`tools/hidpi/fix-nvmtl-icons.sh`](tools/hidpi/fix-nvmtl-icons.sh) 修复），配合 `gpuboost=1`。
    - **三阶段实测对比（`1280×800 HiDPI @ 240 Hz`，[`tools/hidpi/probe-hidpi.sh`](tools/hidpi/probe-hidpi.sh)）**：
 
 | 阶段 | 配置 | HiDPI 帧率 | 5.5 s 显存分配（次 / 总量） | drop / late / timeout |

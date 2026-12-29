@@ -148,7 +148,7 @@ NVMTL_SURF_IMPORT_CACHE=1
 NVMTL_HOST_PAGES_SHARE=1
 NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048
 NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000
-NVMTL_FC_SPEC=1
+NVMTL_FC_SPEC=0
 NVMTL_ASYNC_COMMIT=1
 ```
 
@@ -157,7 +157,7 @@ NVMTL_ASYNC_COMMIT=1
 | `NVMTL_SURF_IMPORT_CACHE=1` | 缓存 IOSurface 导入 | 分配热点 414 → 5 |
 | `MAX_MB=2048` | 缓存上限 2 GB | 生效（配 1 小时空闲） |
 | `IDLE_MS=3600000` | 1 小时不清 | 生效 |
-| `NVMTL_FC_SPEC=1` | 针对 Lanczos 缺 AIR 的变体 | 保留，未单独量化 |
+| `NVMTL_FC_SPEC=0` | 禁用 Vulkan SpecConstant 路径 | **必须为 `0`**（2026-12-28 实测证伪 `=1`：清缓存后会导致 macOS 26 `RenderBox` 将全部静态 App 图标画成全透明；免重启修复见 [`tools/hidpi/fix-nvmtl-icons.sh`](../tools/hidpi/fix-nvmtl-icons.sh)） |
 | `NVMTL_ASYNC_COMMIT=1` | 异步提交 | 主观“更跟手”，但采样显示提交开销大；后期“更卡”，**建议删除** |
 
 工具：`bash tools/fanctl/tune-nvrm-conf.sh status|apply|rollback`（自动备份到 `~/EFI-Backups/nvrmconf-*`）。
@@ -285,7 +285,7 @@ sudo shutdown -r now
   - **修复后（16 GB BAR1 / `static-bar1`）**：`alloc=2.21–2.90 ms / free=1.90–2.03 ms`（稳态 **`4.10–4.20 ms`，提速 13.0×**，略快于朋友 RTX 5060 的 `4.37 ms`）
 
 ### 10.4 叠加 5 项安全缓存最终实测（三阶段对比，`[已验证]`）
-在 16 GB BAR1 生效后（`40.8 fps`），采样 `ws-bar1-16g-sample.txt` 抓到剩余 **75.3%** 帧时间堵在重复的 `nvmtl_surface_image_create → nvRmApiSurfShare`（5.4 s 重复导入 262 次 / 2,930 MB）。通过 [`tools/fanctl/tune-nvrm-conf.sh`](../tools/hidpi/tune-nvrm-conf.sh) 启用 5 项已验证 0 花屏缓存（`NVMTL_SURF_IMPORT_CACHE=1`、`NVMTL_HOST_PAGES_SHARE=1`、`NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048`、`NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000`、`NVMTL_FC_SPEC=1`，保留 `NVMTL_NVENCVT=1`）后彻底起飞：
+在 16 GB BAR1 生效后（`40.8 fps`），采样 `ws-bar1-16g-sample.txt` 抓到剩余 **75.3%** 帧时间堵在重复的 `nvmtl_surface_image_create → nvRmApiSurfShare`（5.4 s 重复导入 262 次 / 2,930 MB）。通过 [`tools/hidpi/tune-nvrm-conf.sh`](../tools/hidpi/tune-nvrm-conf.sh) 启用 4 项已验证 0 花屏缓存（`NVMTL_SURF_IMPORT_CACHE=1`、`NVMTL_HOST_PAGES_SHARE=1`、`NVMTL_SURF_IMPORT_CACHE_MAX_MB=2048`、`NVMTL_SURF_IMPORT_CACHE_IDLE_MS=3600000`，锁定 `NVMTL_FC_SPEC=0` 并保留 `NVMTL_NVENCVT=1`）后彻底起飞：
 
 | 阶段 | 配置 | HiDPI 帧率 | 5.5 s 显存分配（次 / 总量） | drop / late / timeout | 主瓶颈 |
 |---|---|---:|---:|---|---|

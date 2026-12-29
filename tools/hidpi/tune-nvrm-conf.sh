@@ -50,7 +50,7 @@ want = {
     "NVMTL_HOST_PAGES_SHARE": "1",
     "NVMTL_SURF_IMPORT_CACHE_MAX_MB": "2048",
     "NVMTL_SURF_IMPORT_CACHE_IDLE_MS": "3600000",
-    "NVMTL_FC_SPEC": "1",
+    "NVMTL_FC_SPEC": "0",
 }
 # 以下参数在 NullMoth 3.4.1 / GB206 上实测导致严重渲染错乱，永久禁用：
 # - NVK_HUGEPAGE: >=2MB tiled surface 走 2MB 大页会破坏 WindowServer/Chromium 渲染
