@@ -49,7 +49,7 @@
 | 触控板 | ✅ | 自编 [`voodooi2chid-amd-gpiopoll`](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（`vi2cgp=1`）：AMD GPIO pin 8 电平门控 1 ms 轮询 + 硬件 `Scan Time` 时间戳，**146.3 Hz / 0 丢帧 / 主机抖动降 17.6×**（见[第十二节](#十二触控板从盲轮询丢帧到-146-hz-零丢帧gpio-电平门控与-scan-time)） |
 | 电池 / 充电状态 / CPU 名称 | ✅ | `SSDT-AC`（26 上实时更新）+ `RestrictEvents`（`AMD Ryzen 9 9955HX`） |
 | 关机断电 | ✅ | 自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos)（PM 树 `systemWillShutdown` 清 xHCI PME + D3hot，见[第十四节](#十四关机变重启自研-s5usbkillkext)） |
-| 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 基于上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) 的 `ECFanPMIO.kext` 0.2.9 + `fand`/`cpuctl` + `CPUctl.app` 3.x（EC `0x37/0x38` 功耗墙 15–55 W 实测精准生效，见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
+| 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 原生 macOS 26 液态玻璃控制中心 [**`omen-control-macos`**](https://github.com/Game-5040/omen-control-macos)（SwiftUI + Liquid Glass + WidgetKit，取代旧版 `CPUctl.app` / `Zfan.app`，内置 9955HX 实测标定、4 层防开机狂转、S0ix 睡眠停扇交接与免 F10 核显/独显切换）+ 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) `ECFanPMIO.kext`（见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
 | Windows / Ubuntu 三系统引导 | ✅ | `BlessOverride`（Windows）+ `OpenLinuxBoot` + `Ext4Dxe`（Ubuntu 直启内核） |
 | 睡眠（S0ix / Deep Idle） | ✅ | 自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos)（`SleepHalt.kext` v2.10.0 + `SSDT-LPS0` + `s0ix-agent` + `ACPCapture` v0.2.3）：修复全 32 核 `MSR 0xC0010073 (0x00F0→0x0413)` 解锁真 CC6/PC6（`inb 0x414`, `loops=1`）+ RTX 5070 物理断电（含 `01:00.1` 恢复与 `NVRM_FLUSH_TIMEOUT_MS=30000`）+ 0 RPM 停扇降温（11 分钟 `51→42 °C`）+ 合盖自动锁屏入睡（~15–25 s）+ 开盖 3 s 秒醒 + Apple Watch 1.04 s 自动解锁 + **11 分钟纯电池全窗 `8.62 W` / 纯睡稳态 `~6.9 W`**（比原生 Ubuntu `18.83 W` 省电 2.5 倍以上），见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent) |
 | 玻璃图标渲染残影 | ❌ | NullMoth 3.4.1 仍有；系统图标样式切「透明」可绕过 |
@@ -1435,7 +1435,22 @@ ioreg -rc S5UsbKill | grep -E "pmTree|pmInterest|killMode"   # 三个实例都�
 
 # 十五、风扇曲线、CPU 频率上限与 EC 功耗墙
 
-> 这一节的寄存器地图、`sysctl` 接口与曲线思路**来自上游** [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）：同板 `103c:8f06`、同 CPU 9955HX。本机做的是 fork 修补 + 用户态策略 + 实测，**作者出处见本节末尾的致谢**。
+> **独立开源硬件控制中心（2026-12-28 正式上线，取代旧版 `CPUctl.app` / `Zfan.app`）**：[**`Game-5040/omen-control-macos`**](https://github.com/Game-5040/omen-control-macos)（原生 SwiftUI + AppKit + macOS 26 Liquid Glass + WidgetKit 桌面小组件 + 浅/深/透明三态液态玻璃应用图标 + 44 项单元测试与一键安装/升级/回滚）。
+>
+> 这一节的寄存器地图、`sysctl` 接口与曲线思路**来自上游** [Zfan / Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（MIT）：同板 `103c:8f06`、同 CPU 9955HX。本机做的是用户态原生重写 + 实测标定 + 4 层安全防护，**作者出处见本节末尾的致谢**。
+
+## 2026-12-28 正式升级：OMEN Control（原生 macOS 26 液态玻璃控制中心）
+
+基于实机长期使用中暴露的开机狂转、EC `0x57` 脏读、睡醒电源态错乱及 `Zfan` 频率斜率偏差问题，重写为单写者原生应用 [**`OMEN Control`**](https://github.com/Game-5040/omen-control-macos)：
+
+- **macOS 26 Liquid Glass 界面与双显卡适配**：固定 `380 × 684 pt` 零高度跳变面板、6 套浅/深双模式主题、浅/深/透明三态原生 `.icon` 应用图标与 18×18 pt 裂菱状态栏模板图标（左图标右温度）；静态 Bento 卡不叠玻璃保护 610M 性能，全原生 SwiftUI `Path` 曲线避免独显 `NVMTLDriver` 渐变异常；内置 `OMENWidget.appex` 小组件支持 `omencontrol://dashboard` 呼出。
+- **9955HX 真频标定与冷启动自启**：按本机硅片实测斜率 **`33.1 MHz/perf`** 重标定 `CPPCMapper`（`节能 76/2.52 GHz · 办公 100/3.31 GHz · 均衡 120/3.97 GHz · 狂暴 226/5.40 GHz`），冷启动检测 `CPPC en=0` 自动启用，滑条与四档模式实时联动；面板隐藏自动跳过 `kern.cpufreq`/`kern.cpupower` 省电，`iGPU` 态零 `NVRM` 打开，`kern.ecdump1 (0xBA)` 仅离电限频按需读取。
+- **4 层防开机狂转 + EC 偏移追平 + S0ix 睡眠停扇闭环**：内置 60 s 开机静音窗（EMA ≤60 °C / 曲线 ≤50%）、延迟 ≥2 采样接管、`5..110 °C` 脏读过滤、EMA + 非对称迟滞 + `≥10 s` 官方驱动节流与 `srp1` 静默回落自动追平；通过 `IORegisterForSystemPower`（`kIOMessageSystemWillSleep`）在入睡/关机/切卡重启前阻塞封锁写队列并读回验证 `ctrl=0x00 / manual=0`，实测连续 3/3 次 S0ix 睡眠顺利交由 `SleepHalt` 0 RPM 停扇，醒后延迟 `1.8 s` 重判真实 AC/电池状态。
+- **一键单写者部署与幂等回滚**：`install.sh`（`status | install | upgrade | smoke-test | rollback`）自动备份停用旧版 `Zfan.app` / `com.local.fancontrol` / `com.local.zfanboot`，落盘白名单 `root:wheel 0755` Helper 与 `visudo` 校验的 `0440` sudoers，并执行 5 项非破坏性实写冒烟验收。
+
+---
+
+## 早期演进与底层寄存器参考（保留归档）
 
 ## 结论
 
