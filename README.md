@@ -15,7 +15,7 @@
 >   - 随航虚拟屏 HiDPI 与 `1x1 bounds` 模糊死锁自愈守护：[Game-5040/sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos)
 >   - AMD 触控板 GPIO 电平门控轮询 + 硬件 `Scan Time` 时间戳（146 Hz 零丢帧）：[Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)
 >   - NullMoth v3.4.1 `NVMTLDriver` 零残影性能优化包（`P2-Async`，绕过 `QuartzCore` 128-Pass 同步墙，`32.2 → 54.5 fps`，已锁定 `NVMTL_FC_SPEC=0`）：[Game-5040/nvmtl-perfpack-macos](https://github.com/Game-5040/nvmtl-perfpack-macos)
-> - **当前主要缺口 / 已知边界**：NullMoth 3.4.1 默认玻璃图标残影（切「透明」图标可绕过）；电源键睡眠呼吸灯受限于硬件 `SLP_S0#` 不可软件控制；核显 2-CU 在 macOS 26 台前调度多窗口重度模糊下受限于物理像素填充算力（~35–55 fps）。
+> - **当前主要缺口 / 已知边界**：电源键睡眠呼吸灯受限于硬件 `SLP_S0#` 不可软件控制；核显 2-CU 在 macOS 26 台前调度多窗口重度模糊下受限于物理像素填充算力（~35–55 fps）。（NullMoth 3.4.1 默认玻璃图标残影已通过合入上游 PR #757 + #756 彻底修复！）
 
 ## 机器基线
 
@@ -54,7 +54,7 @@
 | 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 原生 macOS 26 液态玻璃控制中心 [**`omen-control-macos`**](https://github.com/Game-5040/omen-control-macos)（SwiftUI + Liquid Glass + WidgetKit，取代旧版 `CPUctl.app` / `Zfan.app`，内置 9955HX 实测标定、4 层防开机狂转、S0ix 睡眠停扇交接与免 F10 核显/独显切换）+ 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) `ECFanPMIO.kext`（见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
 | Windows / Ubuntu 三系统引导 | ✅ | `BlessOverride`（Windows）+ `OpenLinuxBoot` + `Ext4Dxe`（Ubuntu 直启内核） |
 | 睡眠（S0ix / Deep Idle） | ✅ | 自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos)（`SleepHalt.kext` v2.10.0 + `SSDT-LPS0` + `s0ix-agent` + `ACPCapture` v0.2.3）：修复全 32 核 `MSR 0xC0010073 (0x00F0→0x0413)` 解锁真 CC6/PC6（`inb 0x414`, `loops=1`）+ RTX 5070 物理断电（含 `01:00.1` 恢复与 `NVRM_FLUSH_TIMEOUT_MS=30000`）+ 0 RPM 停扇降温（11 分钟 `51→42 °C`）+ 合盖自动锁屏入睡（~15–25 s）+ 开盖 3 s 秒醒 + Apple Watch 1.04 s 自动解锁 + **11 分钟纯电池全窗 `8.62 W` / 纯睡稳态 `~6.9 W`**（比原生 Ubuntu `18.83 W` 省电 2.5 倍以上），见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent) |
-| 玻璃图标渲染残影 | ❌ | NullMoth 3.4.1 仍有；系统图标样式切「透明」可绕过 |
+| 玻璃图标渲染残影 | ✅ | 已通过叠加 NullMoth 上游 [PR #757](https://github.com/nullmoth/nvidia-macos-driver/pull/757) + [PR #756](https://github.com/nullmoth/nvidia-macos-driver/pull/756) 至 [`nvmtl-perfpack-macos`](https://github.com/Game-5040/nvmtl-perfpack-macos) 并清 IconServices 缓存彻底修复 |
 
 ---
 
@@ -1711,7 +1711,7 @@ done
 | `Target` 改了屏幕还在打日志 | `0x02` 位才是屏幕输出；只改日志级别、或者改的是文件位都没用 | `Target = 65`（`0x41`：文件 + 日志，屏幕关） |
 | `ocvalidate` 报 `Missing key Base, context <Patch>!` | `ACPI → Patch` 条目缺 `Base` / `BaseSkip` | 补两个键（值为空串 / 0） |
 | `ocvalidate` 报注释含非法字符 | `Kernel → Add` 的 `Comment` 里有中文 | 注释改 ASCII，`ocvalidate` 要求 `No issues found` 再重启 |
-| 默认图标样式下部分系统图标有残影 | 玻璃质感图标的图层/图集渲染错位；3.4.1 仍未修（不是 #363） | 图标与小组件样式切「透明」可绕过 |
+| 默认图标样式下部分系统图标有残影/重叠 | macOS 26 RenderBox 调用 `memoryBarrierWithScope:(MTLBarrierScopeRenderTargets)` 在同 pass 采样附件，Vulkan 缺自依赖读出复用附件旧内容 | 已通过叠加 NullMoth 上游 [PR #757](https://github.com/nullmoth/nvidia-macos-driver/pull/757) + [PR #756](https://github.com/nullmoth/nvidia-macos-driver/pull/756) 到 [`nvmtl-perfpack-macos`](https://github.com/Game-5040/nvmtl-perfpack-macos)（`scripts/deploy-icon-overlap-fix.sh install`）并清图标缓存彻底根治 |
 | `Reset NVRAM` / `Recovery` 从菜单**彻底消失**，按空格也不出现 | 停用了 `ResetNvramEntry.efi` 驱动（这是彻底移除），而不是设 `HideAuxiliary` | 驱动改回 `Enabled=true`，用 `HideAuxiliary=true` 隐藏（按空格可见） |
 | 1401 做 USB 映射后只剩一个 USB-A 能用 | 它用类名（`AppleUSB20XHCIPort`）当端口键，同控制器第二个端口被覆盖 | 手工改成 `HS01/SS01/HS02/SS02` 并补全端口（见第十一节） |
 | RTX 5070 12 GB 开 HiDPI 动画掉至 10.5 fps | NullMoth 3.4.1 页表操作慢 12.4×（`54.1 ms` vs RTX 5060 `4.37 ms`） | 等上游修复；切勿开 `NVK_HUGEPAGE=1`（花屏），日常可用 1× 或关闭台前调度（见第三、四节） |
@@ -1758,7 +1758,7 @@ done
 - [x] 触控板 146 Hz 零丢帧跟手修复：[`voodooi2chid-amd-gpiopoll`](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll)（AMD GPIO pin 8 电平门控 + 硬件 `Scan Time` 时间戳，丢帧 51.4%→0%、主机抖动降 17.6×）
 - [x] RTX 5070 12 GB HiDPI 12.4× 页表瓶颈与台前调度卡顿根治：16 GB Static BAR1 + 安全缓存 + [`nvmtl-perfpack-macos`](https://github.com/Game-5040/nvmtl-perfpack-macos) `P2-Async`（`10.5 → 153.8 fps` / 台前调度 `32.2 → 54.5 fps`）
 - [x] AMD `1002:13C0`（Radeon 610M）核显满血驱动、240 Hz eDP DSC、池化 GTT v2.5、免 BIOS 三模式切换、0 W 独显物理断电、连续 S0ix 睡眠、醒后零黑闪、睡眠真关背光与 59 fps 核显无线随航：[`gpumux-610m-macos`](https://github.com/Game-5040/gpumux-610m-macos)（`RembrandtGfx` **A3.22** + `AMD610MShim` **v1.2** + `GpuMuxSwitch.efi` + `SleepHalt` v2.12.1）
-- [ ] **等待 NullMoth 上游修复玻璃图标残影**（3.4.1 仍复现）
+- [x] NullMoth 3.4.1 默认玻璃图标重叠/残影修复：已合入上游 [PR #757](https://github.com/nullmoth/nvidia-macos-driver/pull/757) + [PR #756](https://github.com/nullmoth/nvidia-macos-driver/pull/756) 至 [`nvmtl-perfpack-macos`](https://github.com/Game-5040/nvmtl-perfpack-macos) 并实机验收通过
 - [x] 核显 610M 不修改 `os.dmgs1` 封存页的无损 128-Pass 提速方案：`AMD610MShim` v1.2（`copyProperty("MetalPluginName")` 仅对 `WindowServer` 生效，零 Safari `SIGBUS` / 零 WebKit Sandbox Deny）
 - [x] 麦克风进阶（v1.1.0）：双麦 GSC 波束成形 + 双窗 MCRA-2 稳健底噪估计 + 持续长音保护 + `ACPCapture.kext` v0.2.0（[`acp6x-pdm-macos`](https://github.com/Game-5040/acp6x-pdm-macos)）
 
