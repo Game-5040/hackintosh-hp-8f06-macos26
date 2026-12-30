@@ -1,5 +1,7 @@
 # HP OMEN 16（8F06 · Ryzen 9 9955HX + RTX 5070）黑苹果 macOS 26 Tahoe 实战记录
 
+> **毕业归档下载（[Releases `v1.0.0`](https://github.com/Game-5040/hackintosh-hp-8f06-macos26/releases/tag/v1.0.0)）**：已打包发布 **脱敏双模式完整 EFI**（`HP-OMEN-8F06-EFI-v1.0.0.zip`，OpenCore 1.0.8 RELEASE + 独显 240 Hz / 核显 240 Hz DSC 双配置模板，已通过 `ocvalidate`）与 **全套 8 组用户态控件与补丁包**（`HP-OMEN-8F06-Apps-and-Patches-v1.0.0.zip`，含 `OMEN Control v1.0.2`、`NVMTLDriver PerfPack + PR #757/#756`、`AMD610MShim v1.2`、`ACPMicPlugin`、`s0ix-agent`、`caps.dylib`/`sidecar-fit`、亮度持久化、`bt-ssv-pin`）。
+>
 > **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
 > **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
 >
@@ -1764,4 +1766,4 @@ done
 
 ## 许可与免责
 
-本文档仅为个人技术折腾记录，不提供任何 EFI 或闭源驱动分发；所有第三方驱动请从各自官方仓库获取。黑苹果涉及修改引导配置、降低 SIP/AMFI 安全策略，请自行评估风险。
+本文档为个人技术折腾记录；Releases 仅提供已脱敏（清空 SMBIOS 三码）的 OpenCore EFI 集合与原创用户态控件/补丁包，不包含 Apple 二进制或 NullMoth `/Library/Extensions` 闭源驱动（请通过官方 `1401` 获取）。黑苹果涉及修改引导配置、降低 SIP/AMFI 安全策略，请自行评估风险并在部署前务必使用 GenSMBIOS 填入自己的三码。
