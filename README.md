@@ -5,11 +5,11 @@
 > **联合维护姊妹仓库（强烈推荐先看）**：[**xiaoyizpast/Hackintosh-OMEN-8f06**](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06)（同主板 `103c:8f06` · RTX 5060/5070，由 [@xiaoyizpast](https://github.com/xiaoyizpast) 与 [@Game-5040](https://github.com/Game-5040) 联合维护，提供开箱即用的 GUI 安装器、Zfan 3.x、OpenCore 1.0.9、240 Hz HiDPI 与连续互通套件）。  
 > **本仓库定位**：记录这台 RTX 5070 Laptop 12 GB 样机从 **macOS 15 → 26 全新安装**一路排障、反汇编、写自研驱动与踩坑取证的完整工程档案。
 >
-> - **当前系统与驱动基线（2026-12-30）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · **双显卡免 BIOS 三模式一键切换**（独显直连 NullMoth **3.4.1** 240 Hz + `NVMTLDriver PerfPack P2-Async` + `NVMTL_FC_SPEC=0` ⇄ 仅核显 **AMD Radeon 610M `1002:13C0`** `RembrandtGfx` **A3.22** **240 Hz eDP DSC** + 池化 GTT v2.5 + `AMD610MShim` v1.2 + 独显 0 W 物理断电 + 零黑闪关背光连续 S0ix 睡眠 + **59 fps 无线随航** ⇄ 混合双显）· `SleepHalt` **2.12.1** + `s0ix-agent`（真 32 核 CC6 日用睡眠，纯电池全窗 `8.62 W` / 纯睡 `~6.9 W`）· `OMEN Control` **v1.0.2**（原生 macOS 26 液态玻璃硬件控制中心）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `3fc9f12`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` 0.2.0。
+> - **当前系统与驱动基线（2027-01-02）**：**macOS 26.7.3（25G342）** · OpenCore **1.0.8 RELEASE** · **双显卡免 BIOS 三模式一键切换**（独显直连 NullMoth **3.4.1** 240 Hz + `NVMTLDriver PerfPack P2-Async` + `NVMTL_FC_SPEC=0` ⇄ 仅核显 **AMD Radeon 610M `1002:13C0`** `RembrandtGfx` **A3.23** **240 Hz eDP DSC** + 醒后 `1200 MHz` `dispclk` 保活 + 池化 GTT v2.5 + `AMD610MShim` v1.2 + 独显 0 W 物理断电 + 零黑闪关背光连续 S0ix 睡眠 + **59 fps 无线随航** ⇄ 混合双显）· `SleepHalt` **2.13.5** + `s0ix-agent`（真 32 核 CC6 日用睡眠、纯电池 `BTP=0x0000` 零 1 Hz SCI 合盖深睡、Phase 6 运行期 CC6 + 610M 降频 + ASPM L1 纯电池桌面 **`56.2 W → 37.9 W`**）· `OMEN Control` **v1.0.3**（原生 macOS 26 液态玻璃硬件控制中心 + 深度省电引擎）· `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `3fc9f12`）· `BlueToolFixup` 2.7.2 · `LegionBtFix` 0.3.0 · `BtLeDlFix` 1.4.0 · `BtRpaFix` **0.3.2**（上游 Issue #42 根治，已退役 `bt-ssv-pin`）。
 > - **本机原创独立开源组件**：
->   - **AMD 610M 核显满血驱动补丁 + 免进 BIOS 三模式 GPU MUX 一键切换**（`GpuMuxSwitch.efi` 纯 UEFI 驱动 + `RembrandtGfx` **A3.22** 240 Hz eDP DSC / GTT v2.5 / `WS VRAM cap=180 MB` + `AMD610MShim` v1.2 零 `os.dmgs1` 异步垫片 + `SleepHalt` v2.12.1 独显 0 W 断电 + 连续 S0ix 睡眠 + 59 fps 核显随航）：[Game-5040/gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos)
->   - **S0ix / Deep Idle 现代待机睡眠完整方案**（`SleepHalt.kext` + `SSDT-LPS0` + `s0ix-agent`：全 32 核真 CC6 `0x414` + `fixcbase=1`、纯睡 `~6.9 W` / 全窗 `8.62 W`、RTX 5070 物理断电、0 RPM 停扇、合盖睡/开盖秒醒、Apple Watch 1.04 s 自动解锁）：[Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos)
->   - 原生 macOS 26 液态玻璃硬件控制中心（**v1.0.2**：风扇曲线 / CPPC 限频 / 功耗墙 / 免 F10 GPU 切换 / 实时刷新率 / 0.0% 隐藏后台 CPU / 桌面小组件）：[Game-5040/omen-control-macos](https://github.com/Game-5040/omen-control-macos)
+>   - **AMD 610M 核显满血驱动补丁 + 免进 BIOS 三模式 GPU MUX 一键切换**（`GpuMuxSwitch.efi` 纯 UEFI 驱动 + `RembrandtGfx` **A3.23** 240 Hz eDP DSC / 醒后 `1200 MHz` `dispclk` 保活 / GTT v2.5 / `WS VRAM cap=180 MB` + `AMD610MShim` v1.2 零 `os.dmgs1` 异步垫片 + `SleepHalt` v2.13.5 独显 0 W 断电 + 连续 S0ix 睡眠 + 59 fps 核显随航）：[Game-5040/gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos)
+>   - **S0ix / Deep Idle 现代待机睡眠 & Phase 6 深度省电完整方案**（`SleepHalt.kext` **v2.13.5** + `SSDT-LPS0` + `s0ix-agent`：全 32 核真 CC6 `0x414` + `fixcbase=1`、纯睡 `~6.9 W`、电池合盖 `BTP=0x0000` 零 1 Hz SCI + fail-open 开盖秒醒、RTX 5070 物理断电、0 RPM 停扇、运行期 CC6 + 610M 降频 + 17/17 PCIe ASPM L1 压至 `37.9 W`）：[Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos)
+>   - 原生 macOS 26 液态玻璃硬件控制中心（**v1.0.3**：风扇曲线 / CPPC 限频 / 功耗墙 / 免 F10 GPU 切换 / 实时刷新率 / 0.0% 隐藏后台 CPU / 深度省电引擎 CC6+ASPM+自动降刷 / 桌面小组件）：[Game-5040/omen-control-macos](https://github.com/Game-5040/omen-control-macos)
 >   - 内置麦克风与 Siri（ACP6x PDM DMA kext v0.2.3 + HAL DSP 插件，支持 S0ix 睡醒恢复）：[Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos)
 >   - Blackwell GPU 温度读取（SMC `TG0D`/`TG0P`）：[Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos)
 >   - 关机变重启修复（xHCI PME + D3hot）：[Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos)
@@ -33,7 +33,7 @@
 | 系统 / SMBIOS | macOS **26.7.3 (25G342)** / Darwin 25.6.0 · `MacBookPro16,2` |
 | 引导 | OpenCore **1.0.8 官方 RELEASE** |
 
-## 结果总览（2026-12-30 实测）
+## 结果总览（2027-01-02 实测）
 
 | 功能 | 状态 | 方案 |
 |---|---|---|
@@ -41,9 +41,9 @@
 | GPU 温度 | ✅ | 自研 `GPUTemp.kext`：读 Blackwell THERM `0xAD0A90..0xAD0AA4`，发布 SMC `TG0D`/`TG0P`（见[第三节](#三显卡nullmoth-341gpu-温度与当前已知-bug)） |
 | 硬件背光（亮度） | ✅ | `nvrmacpibl=1` + 自建 LaunchDaemon/Watchdog 记住亮度（见[第六节](#六硬件背光与亮度持久化)） |
 | HiDPI / 240 Hz 缩放 | ✅ | `nvfbhidpi=1 nvfbdsr=1` + Display Override 解锁全档位 @ 240 Hz；**16 GB Static BAR1**（`ResizeGpuBars=14` + `ResizeAppleGpuBars=-1` + `-nvrmkeepbar1`）将 5070 12 GB 纹理页表从 `54.1 ms` 提速 **13.0×** 至 **`4.10 ms`**，叠加 5 项安全缓存 + Electron `--disable-zero-copy` + **`NVMTLDriver PerfPack P2-Async`**（绕过 `QuartzCore` 128-Pass 同步墙，访达台前调度 `32.2 → 54.5 fps` +69%、零残影零闪屏，见[第三、四节](#四hidpi-与-240-hz-显示缩放)） |
-| AMD 核显 (`1002:13C0`) & 免 BIOS 三模式切换 | ✅ | 原创 [`gpumux-610m-macos`](https://github.com/Game-5040/gpumux-610m-macos)（`RembrandtGfx` **A3.22** + `AMD610MShim` **v1.2** + 纯 UEFI 驱动 `GpuMuxSwitch.efi` + `SleepHalt` **v2.12.1**）：免进 BIOS 一键切换 `igpu`（610M **`1440×900 HiDPI @ 240 Hz eDP DSC`** + 独显 `01:00.0` `D3hot → PG00._OFF` 物理断电 **0 W**）/ `discrete`（RTX 5070 240 Hz）/ `hybrid`；合并上游 `v1.2.1` **池化 GTT v2.5** + `WS VRAM cap=180 MB`（`allocFail=0`、`gartUsedBytes` -75%）+ 仅作用于 `WindowServer` 的零 `os.dmgs1` 128-Pass 异步垫片（0 Safari `SIGBUS` / 0 Sandbox Deny）+ **连续 S0ix 睡眠（400 MHz 降频 + 真关背光 + 零黑闪）** + **核显 59 fps 无线随航**（见[第五节](#五amd-核显100213c0满血驱动免-bios-三模式切换与-s0ix-睡眠)） |
+| AMD 核显 (`1002:13C0`) & 免 BIOS 三模式切换 | ✅ | 原创 [`gpumux-610m-macos`](https://github.com/Game-5040/gpumux-610m-macos)（`RembrandtGfx` **A3.23** + `AMD610MShim` **v1.2** + 纯 UEFI 驱动 `GpuMuxSwitch.efi` + `SleepHalt` **v2.13.5**）：免进 BIOS 一键切换 `igpu`（610M **`1440×900 HiDPI @ 240 Hz eDP DSC`** + 醒后 `1200 MHz` `dispclk` 保活零花屏/零 `stamp 40` 超时 + 独显 `01:00.0` `D3hot → PG00._OFF` 物理断电 **0 W**）/ `discrete`（RTX 5070 240 Hz）/ `hybrid`；合并上游 `v1.2.1` **池化 GTT v2.5** + `WS VRAM cap=180 MB`（`allocFail=0`、`gartUsedBytes` -75%）+ 仅作用于 `WindowServer` 的零 `os.dmgs1` 128-Pass 异步垫片（0 Safari `SIGBUS` / 0 Sandbox Deny）+ **连续 S0ix 睡眠（400 MHz 降频 + 真关背光 + 零黑闪）** + **核显 59 fps 无线随航**（见[第五节](#五amd-核显100213c0满血驱动免-bios-三模式切换与-s0ix-睡眠)） |
 | Wi-Fi | ✅ | `WTLWireless` **0.15.5**（纯净上游 `awdl-full-test` `05331d4` + `53911c3` + `awdlDataRxBaToMs=36`） |
-| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` 0.2.0 |
+| 蓝牙 | ✅ | `WTLWireless.Bt` 0.15.5 + `BlueToolFixup` 2.7.2 + `LegionBtFix` 0.3.0 + `BtLeDlFix` 1.4.0 + `BtRpaFix` **0.3.2**（上游 Issue #42 根治 `EBADEXEC 85` 与核显快启动 USB 竞态，已退役 `bt-ssv-pin`） |
 | AirDrop / 通用控制 / Watch 解锁 | ✅ | 纯净上游 AWDL + BLE 修复：`MtkAwdlSync` 命中率 **99.23%**，AirDrop 双向 30–45 MB/s，通用控制、Watch 解锁、iPhone 5 GHz 热点全部可用（见[第八节](#八连续互通与随航完整方案)） |
 | 无线 / 有线 Sidecar（随航） | ✅ | 独显态 NullMoth 3.4.1 硬件 **NVENC HEVC 420**（`SidecarFix-NV`：**60 fps、`Enc_time 5.9–7.9 ms`、`drop_fps=0`**）；核显 `igpu` 断独显态自动切换 **`SidecarFix-Xe`**（`x264 + native420 + VBV=16000` + `waitUntilScheduled`：**`2732×2048` HiDPI 59 fps、`Enc_time 12.9–15.4 ms`**）+ 原创 [`sidecar-fit-macos`](https://github.com/Game-5040/sidecar-fit-macos) 守护（全屏/边栏/触控栏/Apple Pencil 全通，见[第八节](#八连续互通与随航完整方案)） |
 | 连续互通相机 / 特效 / 桌上视角 | ✅ | 原创 [`continuity-camera-caps`](https://github.com/Game-5040/continuity-camera-caps) v1.1（进程白名单 `caps.dylib` + Metal 同步预热）：QuickTime / FaceTime / 人像影室光特效 / 无线桌上视角均可用 |
@@ -55,7 +55,7 @@
 | 关机断电 | ✅ | 自研 [`s5usbkill-macos`](https://github.com/Game-5040/s5usbkill-macos)（PM 树 `systemWillShutdown` 清 xHCI PME + D3hot，见[第十四节](#十四关机变重启自研-s5usbkillkext)） |
 | 风扇曲线 / CPPC 限频 / 功耗墙 | ✅ | 原生 macOS 26 液态玻璃控制中心 [**`omen-control-macos`**](https://github.com/Game-5040/omen-control-macos)（SwiftUI + Liquid Glass + WidgetKit，取代旧版 `CPUctl.app` / `Zfan.app`，内置 9955HX 实测标定、4 层防开机狂转、S0ix 睡眠停扇交接与免 F10 核显/独显切换）+ 上游 [Zfan](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) `ECFanPMIO.kext`（见[第十五节](#十五风扇曲线cpu-频率上限与-ec-功耗墙)） |
 | Windows / Ubuntu 三系统引导 | ✅ | `BlessOverride`（Windows）+ `OpenLinuxBoot` + `Ext4Dxe`（Ubuntu 直启内核） |
-| 睡眠（S0ix / Deep Idle） | ✅ | 自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos)（`SleepHalt.kext` v2.10.0 + `SSDT-LPS0` + `s0ix-agent` + `ACPCapture` v0.2.3）：修复全 32 核 `MSR 0xC0010073 (0x00F0→0x0413)` 解锁真 CC6/PC6（`inb 0x414`, `loops=1`）+ RTX 5070 物理断电（含 `01:00.1` 恢复与 `NVRM_FLUSH_TIMEOUT_MS=30000`）+ 0 RPM 停扇降温（11 分钟 `51→42 °C`）+ 合盖自动锁屏入睡（~15–25 s）+ 开盖 3 s 秒醒 + Apple Watch 1.04 s 自动解锁 + **11 分钟纯电池全窗 `8.62 W` / 纯睡稳态 `~6.9 W`**（比原生 Ubuntu `18.83 W` 省电 2.5 倍以上），见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent) |
+| 睡眠（S0ix / Deep Idle）& 电池续航 | ✅ | 自研 [`s0ix-sleep-macos`](https://github.com/Game-5040/s0ix-sleep-macos)（`SleepHalt.kext` **v2.13.5** + `SSDT-LPS0` + `s0ix-agent` + `ACPCapture` v0.2.3）：全 32 核真 CC6/PC6（`inb 0x414` + `fixcbase=1`, `loops=1`, 纯睡 `~6.9 W`）+ 电池合盖 `ec_clear_btp()` 消除 1 Hz `_Q22` SCI 与 fail-open 开盖秒醒 + RTX 5070 物理断电 + 0 RPM 停扇 + **Phase 6 运行期深度省电引擎（CC6 + 610M 600 MHz + 17/17 PCIe ASPM L1，纯电池桌面 `56.2 W → 37.9 W`）**，见[第十六节](#十六s0ix-现代待机睡眠自研-sleephaltkext--s0ix-agent) |
 | 玻璃图标渲染残影 | ✅ | 已通过叠加 NullMoth 上游 [PR #757](https://github.com/nullmoth/nvidia-macos-driver/pull/757) + [PR #756](https://github.com/nullmoth/nvidia-macos-driver/pull/756) 至 [`nvmtl-perfpack-macos`](https://github.com/Game-5040/nvmtl-perfpack-macos) 并清 IconServices 缓存彻底修复 |
 
 ---
@@ -565,12 +565,12 @@ bash tools/gputemp/tools/temp.sh                 # 或换个能常驻的菜单�
 - **纯标准 UEFI 2.x 驱动 `GpuMuxSwitch.efi`（`16,384 B`，零 SMM / 零 ACPI / 零 SSE）**：置于 OpenCore `UEFI -> Drivers[0]`（早于 `OpenRuntime.efi`），通过 NVRAM 差量锁定 HP 8F06 BIOS F.03 官方 F10 仅改动的 2 字节（`Setup+0x0dd` 可写返回 `EFI_SUCCESS`，冷复位 POST 时由 BIOS 自动同步 `AMD_PBS_SETUP+0x002` 并翻硬件 MUX）；执行前先删 `\EFI\OC\gpumux.req` 杜绝死循环。
 - **0 W 物理断独显（`SleepHalt` v2.12.1 + `com.shang.igpu-dgpu-off`）**：在 `-nvoff` 硬门控下先对 `01:00.1` / `01:00.0` 清 BME/MSE 切入 **D3hot** 再调 `\_SB.PEP.GPOF`（`PG00._OFF()`），避免早启动 `PEGP._INI` 断电触发 PCIe Sync Flood 重启；同步在 `SSDT-LPS0` 中保护 `GPOF` 使 S0ix 醒来不误拉起独显。
 
-## 2. Fire Range 610M（512 MB UMA）驱动与性能优化（**A3.22**，基于 `Yangcheng811/raphael-610m-gfx` + 合并上游 `v1.2.1` GTT v2.5）
+## 2. Fire Range 610M（512 MB UMA）驱动与性能优化（**A3.23**，基于 `Yangcheng811/raphael-610m-gfx` + 合并上游 `v1.2.1` GTT v2.5）
 
 1. **Fire Range `1002:13C0` 支持**：补全 PCI ID 识别并伪装 `0x73ff` 挂载苹果原生 `AMDRadeonX6000` 驱动栈 + 46,592 B 增强 VBIOS。
 2. **池化 GTT v2.5 + `WS VRAM Fast-Path cap=180 MB`（A3.19 → A3.22，`[已验证]`）**：合并上游 `v1.2.1`（`7707f18c`）同步 CPU `bzero` + `flushProcessorCacheForOut` + `pruneOrphanedMappings()`（`cpuZero=pruned=17,991, fail=0, allocFail=0`），`gartUsedBytes` 降 **~75%**（`2.08 GB → 477 MB`）；叠加本机 `WS VRAM Fast-Path cap=180 MB` 将 WindowServer 热表面留存在 VRAM（`live=179.7 MB / peak=199.8 MB, kept=4,155`）。
 3. **仅作用于 `WindowServer` 的零 `os.dmgs1` 异步垫片 `AMD610MShim` v1.2（A3.20，`[已验证]`）**：`probe.cpp` 在 `copyProperty("MetalPluginName")` 中按 `proc_selfname` 仅对 `WindowServer` 路由至 `/Library/GPUBundles/AMD610MShim`，保留 `-rmbnoqcasync` 彻底杜绝 Safari `SIGBUS`，同时 `WebKit.GPU` 等沙盒进程 100% 走原生驱动（`Sandbox Deny = 0`）；配合 `/Users/Shared/rmb-qcshim-waitsched` 兼容 `CGDisplayStream` 无线随航。
-4. **240 Hz eDP DSC + 零黑闪兼得（A3.21，`[已验证]`）**：反汇编 `displaypolicyd` 证实 `shouldEnableDSC` 仅查 bit 12（`0x1000`）而 `shouldEnableFEC` 仅查 bit 10（`0x0400`）；新增 `-rmbkeepdsc` 仅清 `0x0400` 保留 `0x1000`（`kAGDCPortCapability: 103101f`, `FEC disabled`, `dscMaxBpp 30`），叠加 3 处 `edp-dsc` 补丁、`voteDispClk` 1200 MHz 与 `DisplayProductID-cd1-240hz`（60/120/165/240 Hz + `ppmm=8.4`），实测 **`CVDisplayLink 240.12 Hz`** 且 S0ix 唤醒命中 `link is good` 零黑闪。
+4. **240 Hz eDP DSC + 零黑闪 + 醒后 `1200 MHz` `dispclk` 保活（A3.21 / A3.23，`[已验证]`）**：反汇编 `displaypolicyd` 证实 `shouldEnableDSC` 仅查 bit 12（`0x1000`）而 `shouldEnableFEC` 仅查 bit 10（`0x0400`）；`-rmbkeepdsc` 仅清 `0x0400` 保留 `0x1000`（`CVDisplayLink 240.12 Hz` 且醒后 `link is good` 零黑闪）；**A3.23** 根治 240 Hz（`1175.04 MHz`）S0ix 唤醒后 `dmub.cpp` 写死重投 `600 MHz` 且 `voteDispClk` 静态缓存跳过恢复引发的 ~50 s 花屏与 `DisplayPipe0 (stamp 40)` 超时：给 `vbiosSmcSend` 加 `IOLock`，醒后直接按活跃流重投 `1187 → 1200 MHz` 并在 `HasPoweredOn` 幂等兜底，实测醒后 `grant=1200/1200MHz, dmubRel=2, wake=1, allocFail=0` 零花屏零超时。
 5. **SMU 13.0.5 锁底频 + 睡眠 400 MHz 降频（A3.17）**：唤醒态稳在 `1800–2200 MHz`（4 层合成 `5.25 ms`、13-tap 模糊 `8.16 ms`），入睡自动降至 `400 MHz`（`smuclk slp=1/1`）。
 6. **外科手术式 PAT `PA6=WB` 内核补丁（保留 `PA2/3/7=UC`）**：裸带宽达 VRAM `28.2 GB/s`、GART `26.8 GB/s`，同时不破坏 NullMoth `NVRM` MMIO。
 7. **开机与核显随航打磨**：`SetApfsTrimTimeout=0` 将 NVMe 开机同步 TRIM 从 **`14.50 s → 0.000000 s`**；`igpu` 模式同步隐藏 `01:00.1 (NHDA@1)` 防 AppleALC 误抢板载 ALC245；`sidecar-igpu.sh` 按 `-nvoff` 自动切换 `SidecarFix-Xe`（`x264 + native420 + VBV=16000 + waitsched`，`2732×2048` HiDPI **59 fps**）与 `SidecarFix-NV` 硬编。
@@ -1606,25 +1606,26 @@ sudo bash tools/fanctl/fix-ssdt-ac.sh rollback     # 还原 SSDT-AC（需重启�
 | 合盖睡 / 开盖醒 / Watch 解锁 | `s0ix-agent` 事件监听 `AppleClamshellState` 自动锁屏入睡；`SleepHalt` 放开 `GPE0 bit 7` 实现开盖秒醒（`lidwake=1 lid=1->0`）；实测开盖后 **1.04 s** 完成 `Wi-Fi Ranging Code=0` + `AKS Unlock succeeded` 自动进桌面 |
 | 内置麦克风 & Wi-Fi | `ACPCapture.kext` `v0.2.3`（`ensureAcpPoweredOn()`）+ `WTLWireless` `0.15.5`，合盖/开盖睡醒后麦克风、Wi-Fi 与 Watch 解锁全部正常 |
 | 硬件层不可控边界 | 电源键呼吸灯由 HP EC 固件随硬件 `SLP_S0#` 驱动，不可软件控制；AMD SMU `status=Fail/None` 因 macOS 无 `amdgpu` 驱动挂起核显 VCN/GFXOFF（开启 `fixcbase=1` 后 SMU `#15` 阻塞已从 100% 降至 `0.02%`） |
+| **电池合盖 1 Hz SCI 根治 & Phase 6 运行期省电（`v2.13.1–v2.13.5`，2027-01-02）** | `ec_pmio_read_lid()` 三次重试 fail-open + `ec_clear_gpe7()` 电平校验消除低电黑屏死锁；`ec_clear_btp()` 经零锁 `H2RA` 清零 HP EC `BTPL/BTPH (0x30/0x31)` 消除 `<80%` 电池 1 Hz `_Q22` SCI 风暴（纯电池合盖 `loops=1` 0 RPM 开盖秒醒）；新增运行期 AMD CC6（`kern.s0halt_rt_cstate=1`，Core -71%）、610M 600 MHz 动态封顶（`kern.s0halt_gfx_max_mhz`，PKG -9.6 W）与全机 `17/17` 链路 PCIe ASPM L1（`kern.s0halt_aspm_en=2`），配合 `OMEN Control v1.0.3` 离电自动降刷将纯电池核显桌面功耗从 **`56.2 W` 压至 `37.9 W`（-32.6%）** |
 
 ---
 
 # 十七、当前最终配置参考与驱动版本管理
 
-## 1. 当前版本基线（2026-12-30）
+## 1. 当前版本基线（2027-01-02）
 
 | 驱动 / 组件 | 版本 | 来源 |
 |---|---|---|
 | NullMoth NVIDIA（`NVRM` / `NVRMFB` / `NVAccel` / `NVRMAGDC` / `NMXAudio`） | **3.4.1**（`P2-Async` + `NVMTL_FC_SPEC=0`） | `nullmoth/nvidia-macos-driver` · [nvmtl-perfpack-macos](https://github.com/Game-5040/nvmtl-perfpack-macos) |
-| AMD 610M 核显 + 免 BIOS MUX 切换（`RembrandtGfx` + `AMD610MShim` + `GpuMuxSwitch.efi`） | **A3.22** / shim v1.2 / v2 | [Game-5040/gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos)（基于 `Yangcheng811/raphael-610m-gfx` `v1.2.1`） |
+| AMD 610M 核显 + 免 BIOS MUX 切换（`RembrandtGfx` + `AMD610MShim` + `GpuMuxSwitch.efi`） | **A3.23** / shim v1.2 / v2 | [Game-5040/gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos)（基于 `Yangcheng811/raphael-610m-gfx` `v1.2.1`） |
 | `WTLWireless`（Core + Native + Bt 三合一） | **0.15.5**（`awdl-full-test`） | `watchthelight-labs/WTLWireless`（PR #17） |
 | `BlueToolFixup` | 2.7.2 | Acidanthera（`BrcmPatchRAM`） |
-| `LegionBtFix` / `BtLeDlFix` / `BtRpaFix` | 0.3.0 / 1.4.0 / 0.2.0 | `watchthelight-labs` / KSLengYu |
+| `LegionBtFix` / `BtLeDlFix` / `BtRpaFix` | 0.3.0 / 1.4.0 / **0.3.2** | `watchthelight-labs` / KSLengYu（Issue #42） |
 | `ACPCapture.kext` + `ACPMicPlugin.driver` | **1.1.0**（kext **0.2.3**，S0ix 睡醒恢复） | [Game-5040/acp6x-pdm-macos](https://github.com/Game-5040/acp6x-pdm-macos) |
-| `SleepHalt.kext` + `SSDT-LPS0` + `s0ix-agent` | **2.12.1** | [Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos) · [gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos) |
+| `SleepHalt.kext` + `SSDT-LPS0` + `s0ix-agent` | **2.13.5** | [Game-5040/s0ix-sleep-macos](https://github.com/Game-5040/s0ix-sleep-macos) · [gpumux-610m-macos](https://github.com/Game-5040/gpumux-610m-macos) |
 | `GPUTemp.kext` | 1.0.0 | [Game-5040/gputemp-macos](https://github.com/Game-5040/gputemp-macos) |
 | `S5UsbKill.kext` | 1.0 | [Game-5040/s5usbkill-macos](https://github.com/Game-5040/s5usbkill-macos) |
-| `OMEN Control.app` + `ECFanPMIO.kext` | **v1.0.2** (26 Liquid Glass) / 2.0 | [Game-5040/omen-control-macos](https://github.com/Game-5040/omen-control-macos) · [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
+| `OMEN Control.app` + `ECFanPMIO.kext` | **v1.0.3** (26 Liquid Glass) / 2.0 | [Game-5040/omen-control-macos](https://github.com/Game-5040/omen-control-macos) · [xiaoyizpast/Hackintosh-OMEN-8f06](https://github.com/xiaoyizpast/Hackintosh-OMEN-8f06) |
 | `caps.dylib` / `sidecar-fit` | v1.1 / v1.0 | [continuity-camera-caps](https://github.com/Game-5040/continuity-camera-caps) · [sidecar-fit-macos](https://github.com/Game-5040/sidecar-fit-macos) |
 | `VoodooI2CHID`（P1+P2） | 2.9.1-gp | [Game-5040/voodooi2chid-amd-gpiopoll](https://github.com/Game-5040/voodooi2chid-amd-gpiopoll) |
 
